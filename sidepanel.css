@@ -65,8 +65,7 @@ button:disabled {
 }
 #undoBtn,
 #refreshCats,
-#resetPrompt,
-#testConn {
+#openSettingsBtn {
   background: #fff;
   color: #1a73e8;
 }

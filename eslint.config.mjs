@@ -92,6 +92,17 @@ export default tseslint.config(
     },
   },
 
+  // Options page: DOM + chrome
+  {
+    files: ['options.ts'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        chrome: 'readonly',
+      },
+    },
+  },
+
   // lib/*: classic scripts that attach globals (defaults/excerpt/fallback) + bundled muse_client
   // All run in browser/webworker contexts; IIFE bundling is fine.
   {

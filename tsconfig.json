@@ -10,6 +10,6 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["background.ts", "sidepanel.ts", "lib/**/*.ts", "lib/**/*.d.ts"],
+  "include": ["background.ts", "sidepanel.ts", "options.ts", "lib/**/*.ts", "lib/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

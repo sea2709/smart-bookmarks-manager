@@ -1,0 +1,40 @@
+<!-- Options page: Muse Ember settings for the extension; key stays in local storage only. -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smart Bookmarks — Options</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="options">
+      <h1>Smart Bookmarks — Options</h1>
+      <section class="card">
+        <h2>Settings</h2>
+        <label for="apiKey">Muse Ember API key</label>
+        <input id="apiKey" type="password" autocomplete="off" placeholder="sk-..." />
+        <label for="apiBaseUrl">API base URL</label>
+        <input id="apiBaseUrl" type="text" placeholder="https://api.muse-ember.example/v1" />
+        <label for="museModel">Model</label>
+        <input id="museModel" type="text" placeholder="muse-ember" />
+        <label for="classifierPrompt"
+          >Classifier prompt (creates a new category when none fit)</label
+        >
+        <textarea id="classifierPrompt" rows="12"></textarea>
+        <div class="row">
+          <button id="saveSettings" type="button">Save settings</button>
+          <button id="resetPrompt" type="button">Restore default prompt</button>
+          <button id="testConn" type="button">Test connection</button>
+        </div>
+        <p id="settingsStatus" class="muted" aria-live="polite"></p>
+      </section>
+      <p class="muted small">
+        Changes apply to the side panel and background immediately after saving. The API key and
+        classifier prompt stay on this device (local storage only).
+      </p>
+    </main>
+    <script src="lib/defaults.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

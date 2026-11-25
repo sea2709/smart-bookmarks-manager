@@ -7,6 +7,7 @@
   "host_permissions": ["https://*/*"],
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "sidepanel.html" },
+  "options_page": "options.html",
   "action": { "default_title": "Smart Bookmarks" },
   "commands": {
     "capture-tab": {

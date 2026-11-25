@@ -1,0 +1,69 @@
+/* Options styles: centered settings card, form controls, buttons. */
+body {
+  margin: 0;
+  font:
+    13px/1.5 system-ui,
+    sans-serif;
+  background: #f6f7f9;
+  color: #1a1d21;
+}
+.options {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 16px;
+  display: grid;
+  gap: 12px;
+}
+.card {
+  background: #fff;
+  border: 1px solid #e3e6eb;
+  border-radius: 10px;
+  padding: 12px;
+}
+.card h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+label {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+input,
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid #c9cfd8;
+  border-radius: 6px;
+  font: inherit;
+}
+textarea {
+  resize: vertical;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: center;
+}
+button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid #1a73e8;
+  background: #1a73e8;
+  color: #fff;
+  cursor: pointer;
+}
+#resetPrompt,
+#testConn {
+  background: #fff;
+  color: #1a73e8;
+}
+.muted {
+  color: #5f6368;
+}
+.small {
+  font-size: 12px;
+}

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Prompt-driven bookmark categories with Muse Ember. Chrome MV3 extension.",
   "scripts": {
-    "build": "tsc && esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js && cp manifest.json sidepanel.html sidepanel.css dist/",
+    "build": "tsc && esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js && cp manifest.json sidepanel.html sidepanel.css options.html options.css dist/",
     "bundle:muse": "esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
