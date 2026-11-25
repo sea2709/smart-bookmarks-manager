@@ -1,0 +1,17 @@
+/* Side-panel styles: card layout, form controls, primary/secondary buttons, preview. */
+body { margin: 0; font: 13px/1.5 system-ui, sans-serif; background: #f6f7f9; color: #1a1d21; }
+.panel { padding: 12px; display: grid; gap: 12px; }
+.card { background: #fff; border: 1px solid #e3e6eb; border-radius: 10px; padding: 12px; }
+.card h2 { margin: 0 0 8px; font-size: 14px; }
+.card h3 { margin: 12px 0 6px; font-size: 13px; }
+label { display: block; margin: 8px 0 4px; font-weight: 600; }
+input, textarea, select { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #c9cfd8; border-radius: 6px; font: inherit; }
+textarea { resize: vertical; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+button { padding: 6px 10px; border-radius: 6px; border: 1px solid #1a73e8; background: #1a73e8; color: #fff; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#undoBtn, #refreshCats, #resetPrompt, #testConn { background: #fff; color: #1a73e8; }
+.muted { color: #5f6368; }
+.error { color: #b3261e; min-height: 1.2em; }
+.cats { margin: 0; padding-left: 18px; }
+.preview { background: #f1f3f4; border-radius: 6px; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; }

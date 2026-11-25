@@ -1,0 +1,21 @@
+{
+  "name": "smart-bookmarks",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prompt-driven bookmark categories with Muse Ember. Chrome MV3 extension.",
+  "scripts": {
+    "build": "tsc && esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js && cp manifest.json sidepanel.html sidepanel.css dist/",
+    "bundle:muse": "esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js",
+    "typecheck": "tsc --noEmit",
+    "watch": "tsc -w",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.43",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "openai": "^7.64.0"
+  }
+}

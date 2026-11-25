@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Smart Bookmarks",
+  "version": "0.1.0",
+  "description": "Prompt-driven bookmark categories with Muse Ember. Shortcut captures the active tab, auto-sorts, then verifies.",
+  "permissions": ["bookmarks", "storage", "sidePanel", "commands", "activeTab", "scripting"],
+  "host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "action": { "default_title": "Smart Bookmarks" },
+  "commands": {
+    "capture-tab": {
+      "description": "Capture active tab and sort bookmark",
+      "suggested_key": { "default": "Ctrl+Shift+S", "mac": "Command+Shift+S" }
+    }
+  },
+  "icons": {}
+}
