@@ -12,10 +12,14 @@
       if (!root) return '';
       const clone = root.cloneNode(true) as HTMLElement; // Work on a clone so the live page is never mutated.
       // Strip boilerplate so the excerpt reflects article content, not chrome around it.
-      clone.querySelectorAll('script,style,noscript,nav,footer,header,aside').forEach((el: Element) => { el.remove(); });
+      clone
+        .querySelectorAll('script,style,noscript,nav,footer,header,aside')
+        .forEach((el: Element) => {
+          el.remove();
+        });
       const text = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
       return text.slice(0, limit);
-    } catch (e) {
+    } catch {
       return '';
     }
   }

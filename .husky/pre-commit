@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+npm run lint -- --no-error-on-unmatched-pattern || { echo "❌ ESLint failed. Run 'npm run lint:fix' to autofix."; exit 1; }
+npm run format:check || { echo "❌ Prettier check failed. Run 'npm run format' to fix formatting."; exit 1; }

@@ -21,6 +21,17 @@ Categories are one-level Chrome bookmark folders and sync via Chrome. The API ke
 
 TypeScript sources live at the repo root (`background.ts`, `sidepanel.ts`, `lib/*.ts`) and compile to `dist/` (`dist/background.js`, `dist/sidepanel.js`, `dist/lib/*.js`). `npm run build` runs `tsc` then copies `manifest.json`, `sidepanel.html`, and `sidepanel.css` into `dist/` so `dist/` is the loadable extension. `dist/` is build output — it is gitignored, never commit it. Run `npm run build` after any `.ts`, HTML, CSS, or manifest edit. `npm run typecheck` type-checks without emitting. `npm run watch` recompiles `.ts` edits to `dist/` on save (rerun the copy step if you changed HTML/CSS/manifest). `npm run clean` removes `dist/`.
 
+### Linting & formatting
+
+ESLint 9 (flat config, TypeScript strict) + Prettier — see `eslint.config.mjs` and `.prettierrc.json`:
+
+- `npm run lint` — `eslint .` (type-checks unused vars, warns on `any`, enforces Chrome extension globals)
+- `npm run lint:fix` — `eslint . --fix` (auto-fix)
+- `npm run format` — `prettier --write **/*.{ts,js,mjs,cjs,json,html,css,md}`
+- `npm run format:check` — `prettier --check` (CI)
+
+Run `npm run typecheck && npm run lint && npm run format:check` before submitting.
+
 ## Layout
 
 - `manifest.json` — MV3 manifest, permissions, and `capture-tab` shortcut (copied to `dist/`)

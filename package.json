@@ -7,15 +7,36 @@
     "build": "tsc && esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js && cp manifest.json sidepanel.html sidepanel.css dist/",
     "bundle:muse": "esbuild lib/muse_client.ts --bundle --format=iife --platform=browser --target=es2020 --outfile=dist/lib/muse_client.js",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write **/*.{ts,js,mjs,cjs,json,html,css,md}",
+    "format:check": "prettier --check **/*.{ts,js,mjs,cjs,json,html,css,md}",
     "watch": "tsc -w",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@types/chrome": "^0.1.43",
     "esbuild": "^0.28.2",
-    "typescript": "^5.9.3"
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.8",
+    "globals": "^17.14.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.2",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0"
   },
   "dependencies": {
     "openai": "^7.64.0"
+  },
+  "lint-staged": {
+    "*.{ts,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,html,css,md}": [
+      "prettier --write"
+    ]
   }
 }

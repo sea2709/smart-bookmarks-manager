@@ -17,9 +17,10 @@ class MuseClient {
     this.model = (opts && opts.model) || '';
     // The SDK needs all three fields; stashing a null client keeps
     // isConfigured() honest without throwing in the constructor.
-    this.client = apiKey && baseUrl
-      ? new OpenAI({ apiKey: apiKey, baseURL: baseUrl, dangerouslyAllowBrowser: true })
-      : null;
+    this.client =
+      apiKey && baseUrl
+        ? new OpenAI({ apiKey: apiKey, baseURL: baseUrl, dangerouslyAllowBrowser: true })
+        : null;
   }
 
   // Whether key/base/model are all present; background uses this to decide Muse vs fallback.
@@ -30,8 +31,15 @@ class MuseClient {
   // TODO: Improve the per-request instructions (role phrasing, output hints) as accuracy data comes in.
   // Call the Responses API through the OpenAI SDK with per-request
   // instructions; rejects on API error so callers can fall back.
-  _fetchResponse(instructions: string, messages: Array<{ role: string; content: string }>, opts?: { timeoutMs?: number }): Promise<any> {
-    if (!this.isConfigured() || !this.client) return Promise.reject(new Error('Muse Ember not configured (key, base URL, model required).'));
+  _fetchResponse(
+    instructions: string,
+    messages: Array<{ role: string; content: string }>,
+    opts?: { timeoutMs?: number },
+  ): Promise<any> {
+    if (!this.isConfigured() || !this.client)
+      return Promise.reject(
+        new Error('Muse Ember not configured (key, base URL, model required).'),
+      );
     const timeoutMs = (opts && opts.timeoutMs) || 15000;
     // text.format json_object keeps the model on strict JSON for _parseJson.
     return this.client.responses.create(
@@ -39,9 +47,9 @@ class MuseClient {
         model: this.model,
         instructions: instructions,
         input: messages as any,
-        text: { format: { type: 'json_object' } }
+        text: { format: { type: 'json_object' } },
       },
-      { timeout: timeoutMs }
+      { timeout: timeoutMs },
     );
   }
 
@@ -49,18 +57,28 @@ class MuseClient {
   _parseJson(data: any): any {
     const content = data && data.output_text;
     if (typeof content !== 'string') throw new Error('Unexpected Muse Ember response shape.');
-    const cleaned = content.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const cleaned = content
+      .trim()
+      .replace(/^```(?:json)?/i, '')
+      .replace(/```$/, '')
+      .trim();
     return JSON.parse(cleaned);
   }
 
   // Fill the user-editable classifier template with title/url/excerpt/categories.
   buildClassifyUser(template: string, input: ClassifyInput): string {
-    const categories = (input.categories || []).map((c: Category) => { return { id: c.id, name: c.title }; });
+    const categories = (input.categories || []).map((c: Category) => {
+      return { id: c.id, name: c.title };
+    });
     const text = template
-      .split('{{title}}').join(input.title || '')
-      .split('{{url}}').join(input.url || '')
-      .split('{{excerpt}}').join((input.excerpt || '').slice(0, 3000))
-      .split('{{categories}}').join(JSON.stringify(categories));
+      .split('{{title}}')
+      .join(input.title || '')
+      .split('{{url}}')
+      .join(input.url || '')
+      .split('{{excerpt}}')
+      .join((input.excerpt || '').slice(0, 3000))
+      .split('{{categories}}')
+      .join(JSON.stringify(categories));
     return text;
   }
 
@@ -69,7 +87,7 @@ class MuseClient {
     const user = this.buildClassifyUser(classifierPrompt, input);
     return this._fetchResponse(
       'You are a bookmark classifier. Classify bookmarks and return strict JSON only.',
-      [{ role: 'user', content: user }]
+      [{ role: 'user', content: user }],
     ).then((data: any) => {
       const parsed = this._parseJson(data);
       return {
@@ -77,7 +95,7 @@ class MuseClient {
         newCategoryName: parsed.newCategoryName || null,
         reason: String(parsed.reason || 'Muse pick.'),
         confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.7,
-        source: 'muse'
+        source: 'muse',
       };
     });
   }
@@ -86,15 +104,20 @@ class MuseClient {
   planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan> {
     const user = [
       'User organize prompt: ' + input.userPrompt,
-      'Existing categories (one level): ' + JSON.stringify((input.categories || []).map((c: Category) => { return { id: c.id, name: c.title }; })),
+      'Existing categories (one level): ' +
+        JSON.stringify(
+          (input.categories || []).map((c: Category) => {
+            return { id: c.id, name: c.title };
+          }),
+        ),
       'Bookmarks (sample up to 200): ' + JSON.stringify(input.bookmarks || []),
       'Return JSON only: {"operations":[...]}',
       'Ops: {"op":"create_folder","name":"..."}, {"op":"rename_folder","folderId":"...","newName":"..."}, {"op":"move_bookmark","bookmarkId":"...","toFolderId":"..."}',
-      'Use existing ids where possible. To create a folder and move items into it, emit create_folder with a clientName, later ops may reference that clientName as toFolderRef. Keep moves minimal and reversible.'
+      'Use existing ids where possible. To create a folder and move items into it, emit create_folder with a clientName, later ops may reference that clientName as toFolderRef. Keep moves minimal and reversible.',
     ].join('\n');
     return this._fetchResponse(
       'You are a bookmark organizer. Plan bookmark organize operations and return strict JSON only.',
-      [{ role: 'user', content: user }]
+      [{ role: 'user', content: user }],
     ).then((data: any) => {
       const parsed = this._parseJson(data);
       const ops = Array.isArray(parsed.operations) ? (parsed.operations as OrganizeOp[]) : [];
@@ -104,10 +127,11 @@ class MuseClient {
 
   // Minimal ping for the side-panel Test connection button.
   testConnection(): Promise<{ ok: true }> {
-    return this._fetchResponse(
-      'You are a connection tester. Reply with strict JSON only.',
-      [{ role: 'user', content: 'Reply {"ok": true}' }]
-    ).then(() => { return { ok: true }; });
+    return this._fetchResponse('You are a connection tester. Reply with strict JSON only.', [
+      { role: 'user', content: 'Reply {"ok": true}' },
+    ]).then(() => {
+      return { ok: true };
+    });
   }
 }
 

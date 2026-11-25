@@ -9,7 +9,7 @@
     museModel: 'museModel',
     classifierPrompt: 'classifierPrompt',
     pending: 'pendingVerification',
-    fallbackFolder: 'fallbackFolder'
+    fallbackFolder: 'fallbackFolder',
   };
 
   const DEFAULT_API_BASE_URL = 'https://api.muse-ember.example/v1';
@@ -31,7 +31,7 @@
     'Title: {{title}}',
     'URL: {{url}}',
     'Excerpt: {{excerpt}}',
-    'Existing categories: {{categories}}'
+    'Existing categories: {{categories}}',
   ].join('\n');
 
   (globalThis as any).SmartBookmarksDefaults = {
@@ -39,6 +39,6 @@
     DEFAULT_API_BASE_URL: DEFAULT_API_BASE_URL,
     DEFAULT_MODEL: DEFAULT_MODEL,
     FALLBACK_FOLDER: FALLBACK_FOLDER,
-    DEFAULT_CLASSIFIER_PROMPT: DEFAULT_CLASSIFIER_PROMPT
+    DEFAULT_CLASSIFIER_PROMPT: DEFAULT_CLASSIFIER_PROMPT,
   };
 })();

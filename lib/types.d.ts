@@ -173,7 +173,9 @@ interface SmartBookmarksExcerptApi {
   extractExcerpt: (maxChars?: number) => string;
 }
 
+/* eslint-disable no-var */
 declare var SmartBookmarksDefaults: SmartBookmarksDefaultsApi;
 declare var SmartBookmarksFallback: SmartBookmarksFallbackApi;
 declare var SmartBookmarksMuse: SmartBookmarksMuseApi;
 declare var SmartBookmarksExcerpt: SmartBookmarksExcerptApi;
+/* eslint-enable no-var */
