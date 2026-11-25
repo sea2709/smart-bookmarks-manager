@@ -2,10 +2,9 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
+    <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Bookmarks</title>
-    <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
     <main class="panel">
@@ -64,10 +63,6 @@
         <p id="captureError" class="error" role="alert"></p>
       </section>
     </main>
-    <script src="lib/defaults.js"></script>
-    <script src="lib/fallback.js"></script>
-    <script src="lib/muse_client.js"></script>
-    <script src="lib/excerpt.js"></script>
-    <script src="sidepanel.js"></script>
+    <script type="module" src="./main.ts"></script>
   </body>
 </html>

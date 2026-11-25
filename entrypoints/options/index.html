@@ -2,10 +2,11 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
+    <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Bookmarks — Options</title>
-    <link rel="stylesheet" href="options.css" />
+    <!-- Open settings in a new tab to match the previous options_page behavior. -->
+    <meta name="manifest.open_in_tab" content="true" />
   </head>
   <body>
     <main class="options">
@@ -34,7 +35,6 @@
         classifier prompt stay on this device (local storage only).
       </p>
     </main>
-    <script src="lib/defaults.js"></script>
-    <script src="options.js"></script>
+    <script type="module" src="./main.ts"></script>
   </body>
 </html>

@@ -8,7 +8,7 @@ import prettier from 'eslint-config-prettier';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', '*.tsbuildinfo', 'eslint.config.mjs'],
+    ignores: ['output/**', '.wxt/**', 'node_modules/**', '*.tsbuildinfo', 'eslint.config.mjs'],
   },
 
   // Base JS rules for config files / any JS entry points.
@@ -28,7 +28,7 @@ export default tseslint.config(
     },
   },
 
-  // TypeScript sources: sidepanel (DOM) + background (WebWorker) + lib.
+  // TypeScript sources: entrypoints (DOM + service worker) + lib.
   {
     files: ['**/*.ts', '**/*.tsx'],
     extends: [eslint.configs.recommended, ...tseslint.configs.recommended],
@@ -40,7 +40,7 @@ export default tseslint.config(
         ...globals.webworker,
         ...globals.es2020,
         chrome: 'readonly',
-        importScripts: 'readonly',
+        defineBackground: 'readonly',
       },
       parserOptions: {
         ecmaVersion: 2022,
@@ -64,26 +64,26 @@ export default tseslint.config(
       // Allow shadowing chrome globals without noise
       'no-redeclare': 'off',
       '@typescript-eslint/no-redeclare': 'off',
-      // Service worker uses importScripts, not unbound imports
+      // WXT auto-imports (e.g. defineBackground) are declared in generated types
       'no-undef': 'off',
     },
   },
 
-  // Background service worker: WebWorker scope, chrome APIs, importScripts
+  // Background service worker: WebWorker scope, chrome APIs, WXT auto-imports
   {
-    files: ['background.ts'],
+    files: ['entrypoints/background.ts'],
     languageOptions: {
       globals: {
         ...globals.webworker,
         chrome: 'readonly',
-        importScripts: 'readonly',
+        defineBackground: 'readonly',
       },
     },
   },
 
   // Side-panel: DOM + chrome
   {
-    files: ['sidepanel.ts'],
+    files: ['entrypoints/sidepanel/main.ts'],
     languageOptions: {
       globals: {
         ...globals.browser,
@@ -94,7 +94,7 @@ export default tseslint.config(
 
   // Options page: DOM + chrome
   {
-    files: ['options.ts'],
+    files: ['entrypoints/options/main.ts'],
     languageOptions: {
       globals: {
         ...globals.browser,
@@ -103,8 +103,8 @@ export default tseslint.config(
     },
   },
 
-  // lib/*: classic scripts that attach globals (defaults/excerpt/fallback) + bundled muse_client
-  // All run in browser/webworker contexts; IIFE bundling is fine.
+  // lib/*: shared ESM modules (defaults/excerpt/fallback/muse_client)
+  // Imported by entrypoints and bundled by Vite/WXT.
   {
     files: ['lib/**/*.ts'],
     languageOptions: {
@@ -115,7 +115,6 @@ export default tseslint.config(
       },
     },
     rules: {
-      // Lib files intentionally attach to globalThis for importScripts loading
       '@typescript-eslint/no-unused-vars': [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },

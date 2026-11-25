@@ -153,29 +153,3 @@ interface MuseClientInstance {
   planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan>;
   testConnection(): Promise<{ ok: true }>;
 }
-
-/* Global namespaces attached by each lib script; declare-only, assigned in .ts files. */
-interface SmartBookmarksDefaultsApi {
-  STORAGE_KEYS: StorageKeys;
-  DEFAULT_API_BASE_URL: string;
-  DEFAULT_MODEL: string;
-  FALLBACK_FOLDER: string;
-  DEFAULT_CLASSIFIER_PROMPT: string;
-}
-interface SmartBookmarksFallbackApi {
-  classifyByRules(input: ClassifyInput): ClassifyResult;
-  planOrganizeFallback(userPrompt: string): OrganizePlan;
-}
-interface SmartBookmarksMuseApi {
-  MuseClient: new (opts: MuseClientOptions) => MuseClientInstance;
-}
-interface SmartBookmarksExcerptApi {
-  extractExcerpt: (maxChars?: number) => string;
-}
-
-/* eslint-disable no-var */
-declare var SmartBookmarksDefaults: SmartBookmarksDefaultsApi;
-declare var SmartBookmarksFallback: SmartBookmarksFallbackApi;
-declare var SmartBookmarksMuse: SmartBookmarksMuseApi;
-declare var SmartBookmarksExcerpt: SmartBookmarksExcerptApi;
-/* eslint-enable no-var */

@@ -1,13 +1,14 @@
 /* MV3 service worker: capture, dedupe, auto-move, verify plumbing. */
-importScripts('lib/defaults.js', 'lib/fallback.js', 'lib/muse_client.js', 'lib/excerpt.js');
-
-// var needed for classic script scope shared across service worker files
-/* eslint-disable no-var */
-var D = SmartBookmarksDefaults;
-var K = D.STORAGE_KEYS;
-var Fallback = SmartBookmarksFallback;
-var Muse = SmartBookmarksMuse;
-/* eslint-enable no-var */
+import {
+  DEFAULT_API_BASE_URL,
+  DEFAULT_CLASSIFIER_PROMPT,
+  DEFAULT_MODEL,
+  FALLBACK_FOLDER,
+  STORAGE_KEYS as K,
+} from '../lib/defaults';
+import { extractExcerpt } from '../lib/excerpt';
+import { classifyByRules, planOrganizeFallback } from '../lib/fallback';
+import { MuseClient } from '../lib/muse_client';
 
 // Read keys from local storage (API key stays device-only, never synced).
 function storageGet(keys: string[]): Promise<StoredSettings> {
@@ -23,10 +24,10 @@ function ensureDefaults(): Promise<Record<string, string>> {
   return storageGet([K.classifierPrompt, K.apiBaseUrl, K.museModel, K.fallbackFolder]).then(
     (s: StoredSettings) => {
       const next: Record<string, string> = {};
-      if (!s[K.classifierPrompt]) next[K.classifierPrompt] = D.DEFAULT_CLASSIFIER_PROMPT;
-      if (!s[K.apiBaseUrl]) next[K.apiBaseUrl] = D.DEFAULT_API_BASE_URL;
-      if (!s[K.museModel]) next[K.museModel] = D.DEFAULT_MODEL;
-      if (!s[K.fallbackFolder]) next[K.fallbackFolder] = D.FALLBACK_FOLDER;
+      if (!s[K.classifierPrompt]) next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
+      if (!s[K.apiBaseUrl]) next[K.apiBaseUrl] = DEFAULT_API_BASE_URL;
+      if (!s[K.museModel]) next[K.museModel] = DEFAULT_MODEL;
+      if (!s[K.fallbackFolder]) next[K.fallbackFolder] = FALLBACK_FOLDER;
       if (Object.keys(next).length) return storageSet(next).then(() => next);
       return {};
     },
@@ -128,10 +129,9 @@ function findBookmarkByUrl(url: string): Promise<ChromeBookmarkNode | null> {
 function getExcerpt(tab: chrome.tabs.Tab | null): Promise<string> {
   if (!tab || typeof tab.id !== 'number') return Promise.resolve('');
   if (/^(chrome:\/\/|chrome-extension:\/\/|about:)/.test(tab.url || '')) return Promise.resolve('');
-  const extract = SmartBookmarksExcerpt.extractExcerpt;
   // chrome.scripting runs the excerpt fn in the tab; fail quietly to title/URL-only.
   return chrome.scripting
-    .executeScript({ target: { tabId: tab.id }, func: extract, args: [3000] })
+    .executeScript({ target: { tabId: tab.id }, func: extractExcerpt, args: [3000] })
     .then((results) => {
       return (results && results[0] && results[0].result) || '';
     })
@@ -142,15 +142,15 @@ function getExcerpt(tab: chrome.tabs.Tab | null): Promise<string> {
 
 // Classify with Muse when configured; always resolve to a placement suggestion, never reject.
 function classify(input: ClassifyInput, settings: StoredSettings): Promise<ClassifyResult> {
-  const client = new Muse.MuseClient({
+  const client = new MuseClient({
     apiKey: settings[K.apiKey],
     baseUrl: settings[K.apiBaseUrl],
     model: settings[K.museModel],
   });
-  if (!client.isConfigured()) return Promise.resolve(Fallback.classifyByRules(input));
-  const prompt = settings[K.classifierPrompt] || D.DEFAULT_CLASSIFIER_PROMPT;
+  if (!client.isConfigured()) return Promise.resolve(classifyByRules(input));
+  const prompt = settings[K.classifierPrompt] || DEFAULT_CLASSIFIER_PROMPT;
   return client.classify(input, prompt).catch((err: Error) => {
-    const fb = Fallback.classifyByRules(input);
+    const fb = classifyByRules(input);
     fb.reason = 'Muse error (' + err.message + '); ' + fb.reason;
     return fb;
   });
@@ -227,7 +227,7 @@ function captureActiveTab(): Promise<PendingVerification> {
             targetPromise = getOrCreateFolder(pick.newCategoryName, categories);
           else
             targetPromise = getOrCreateFolder(
-              settings[K.fallbackFolder] || D.FALLBACK_FOLDER,
+              settings[K.fallbackFolder] || FALLBACK_FOLDER,
               categories,
             );
           return targetPromise.then((targetParentId: string) => {
@@ -430,13 +430,13 @@ function onMessage(
         .then((r: [StoredSettings, Category[]]) => {
           const settings = r[0],
             cats = r[1];
-          const client = new Muse.MuseClient({
+          const client = new MuseClient({
             apiKey: settings[K.apiKey],
             baseUrl: settings[K.apiBaseUrl],
             model: settings[K.museModel],
           });
           if (!client.isConfigured())
-            return sendResponse({ ok: true, plan: Fallback.planOrganizeFallback(msg.userPrompt) });
+            return sendResponse({ ok: true, plan: planOrganizeFallback(msg.userPrompt) });
           return new Promise<BookmarkSummary[]>((resolve, reject) => {
             chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
               if (chrome.runtime.lastError)
@@ -480,7 +480,7 @@ function onMessage(
       );
     if (msg.type === 'TEST_CONNECTION')
       return storageGet([K.apiKey, K.apiBaseUrl, K.museModel]).then((s: StoredSettings) => {
-        const client = new Muse.MuseClient({
+        const client = new MuseClient({
           apiKey: s[K.apiKey],
           baseUrl: s[K.apiBaseUrl],
           model: s[K.museModel],
@@ -504,17 +504,20 @@ function onMessage(
   return true;
 }
 
+// Register listeners inside defineBackground so WXT can import this file at build time.
 // Forward panel messages to the router above.
-chrome.runtime.onMessage.addListener(onMessage);
-// Seed defaults on install so first open has prompt/model/fallback ready.
-chrome.runtime.onInstalled.addListener(() => {
-  ensureDefaults().catch(() => {});
-});
-// chrome.commands implements the user-configured shortcut (default Ctrl/Cmd+Shift+S).
-chrome.commands.onCommand.addListener((command: string) => {
-  if (command === 'capture-tab') captureActiveTab().catch(() => {});
-});
-// chrome.sidePanel.open shows the panel from the toolbar button; needs sidePanel permission.
-chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {
-  if (tab && tab.windowId) chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+export default defineBackground(() => {
+  chrome.runtime.onMessage.addListener(onMessage);
+  // Seed defaults on install so first open has prompt/model/fallback ready.
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureDefaults().catch(() => {});
+  });
+  // chrome.commands implements the user-configured shortcut (default Ctrl/Cmd+Shift+S).
+  chrome.commands.onCommand.addListener((command: string) => {
+    if (command === 'capture-tab') captureActiveTab().catch(() => {});
+  });
+  // chrome.sidePanel.open shows the panel from the toolbar button; needs sidePanel permission.
+  chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {
+    if (tab && tab.windowId) chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  });
 });

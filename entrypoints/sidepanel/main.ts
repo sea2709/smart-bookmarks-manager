@@ -1,8 +1,6 @@
 /* Side-panel controller: prompt organize with preview, verify; Settings lives on Options. */
-// var needed for classic script scope shared across panel files
-/* eslint-disable no-var */
-var K = SmartBookmarksDefaults.STORAGE_KEYS;
-/* eslint-enable no-var */
+import './style.css';
+import { STORAGE_KEYS as K } from '../../lib/defaults';
 
 // Shorthand for getElementById; keeps UI wiring terse.
 function $(id: string): HTMLElement {

@@ -1,13 +1,10 @@
 // Muse Ember cloud client (OpenAI Responses API, via the OpenAI SDK).
-// Configured entirely from local storage; throws on missing
-// config/unreachable so the background can fall back to rule-based
-// placement. This file is bundled with esbuild (see the build script) into
-// a single IIFE that exposes MuseClient on the global for background and
-// side-panel contexts.
+// Configured from local storage; throws on missing config/unreachable so the
+// background can fall back to rule-based placement.
 import { OpenAI } from 'openai';
 
 // Build a client from local-storage settings; missing fields mean fallback, not crash.
-class MuseClient {
+export class MuseClient {
   private client: OpenAI | null;
   model: string;
 
@@ -134,5 +131,3 @@ class MuseClient {
     });
   }
 }
-
-(globalThis as any).SmartBookmarksMuse = { MuseClient: MuseClient };
