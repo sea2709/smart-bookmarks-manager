@@ -1,4 +1,4 @@
-/* Side-panel styles: card layout, form controls, primary/secondary buttons, preview. */
+/* Side-panel styles: collapsible sections, hierarchy tree, cards, drag states. */
 body {
   margin: 0;
   font:
@@ -12,11 +12,102 @@ body {
   display: grid;
   gap: 12px;
 }
+
+/* --- Two collapsible sections (Browse + Organize) --- */
+.section {
+  background: #fff;
+  border: 1px solid #e3e6eb;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-weight: 650;
+  font-size: 14px;
+  background: #fff;
+}
+.section-header::-webkit-details-marker {
+  display: none;
+}
+.section-header:hover {
+  background: #f8f9fb;
+}
+.section-title {
+  flex: 1;
+}
+.section-hint {
+  font-weight: 400;
+  font-size: 11.5px;
+  color: #5f6368;
+}
+.section-caret {
+  transition: transform 0.15s ease;
+  color: #5f6368;
+  font-size: 12px;
+}
+details[open] > .section-header .section-caret {
+  transform: rotate(180deg);
+}
+.section-body {
+  padding: 12px;
+  border-top: 1px solid #eef1f4;
+}
+.browse-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.organize-body {
+  display: grid;
+  gap: 12px;
+}
+.toolbar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.toolbar input[type='search'] {
+  flex: 1;
+}
+.toolbar button {
+  flex: 0 0 auto;
+}
+.bucket-row {
+  gap: 6px;
+}
+.bucket-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5f6368;
+  flex: 0 0 auto;
+}
+#bucketSelect {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.hint {
+  margin: 0;
+  color: #5f6368;
+  font-size: 11.5px;
+}
+
+/* --- Cards inside Section 2 --- */
 .card {
   background: #fff;
   border: 1px solid #e3e6eb;
   border-radius: 10px;
   padding: 12px;
+}
+.organize-body .card {
+  border: 1px solid #eef1f4;
 }
 .card h2 {
   margin: 0 0 8px;
@@ -69,6 +160,11 @@ button:disabled {
   background: #fff;
   color: #1a73e8;
 }
+#refreshTreeBtn {
+  background: #fff;
+  color: #1a73e8;
+  padding: 6px 8px;
+}
 .muted {
   color: #5f6368;
 }
@@ -87,4 +183,226 @@ button:disabled {
   max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
+}
+
+/* --- Hierarchy tree — compact rows save panel width --- */
+.tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid #eef1f4;
+  border-radius: 8px;
+  padding: 4px;
+  background: #fafbfc;
+}
+.bucket-header {
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #5f6368;
+  background: #f1f3f4;
+  padding: 4px 8px;
+  border-radius: 6px;
+  margin: 6px 0 2px;
+}
+.bucket-header:first-child {
+  margin-top: 0;
+}
+.bucket-empty {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.tree-node {
+  display: flex;
+  flex-direction: column;
+}
+.folder-node {
+  margin: 1px 0;
+}
+.folder-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  min-height: 24px;
+}
+.folder-header:hover {
+  background: #eef2f7;
+}
+.folder-header.drag-over {
+  background: #e8f0fe;
+  border: 1px dashed #1a73e8;
+  outline: none;
+}
+.folder-header.dragging {
+  opacity: 0.55;
+}
+.toggle-btn {
+  background: none;
+  border: none;
+  color: #5f6368;
+  padding: 1px 3px;
+  font-size: 11px;
+  cursor: pointer;
+  flex: 0 0 auto;
+  line-height: 1;
+}
+.toggle-btn:hover {
+  background: #e3e6eb;
+  border-radius: 4px;
+}
+.folder-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+.folder-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  background: #e8eef4;
+  color: #5f6368;
+  border-radius: 999px;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  flex: 0 0 auto;
+  line-height: 1.2;
+}
+.node-actions {
+  display: inline-flex;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  flex: 0 0 auto;
+}
+.folder-header:hover .node-actions,
+.folder-header:focus-within .node-actions {
+  opacity: 1;
+}
+.mini-btn {
+  background: #fff;
+  color: #1a73e8;
+  border: 1px solid #dfe3e8;
+  padding: 1px 5px;
+  font-size: 11px;
+  border-radius: 999px;
+  line-height: 1.3;
+}
+.mini-btn:hover {
+  background: #e8f0fe;
+}
+.mini-btn.danger {
+  color: #b3261e;
+  border-color: #f1c5c0;
+}
+.mini-btn.danger:hover {
+  background: #fce8e6;
+}
+.folder-children {
+  margin-left: 10px;
+  padding-left: 6px;
+  border-left: 1px solid #e6ebf2;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Compact bookmark rows: only title visible; controls appear on hover to save space */
+.bookmark-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  min-height: 24px;
+}
+.bookmark-row:hover {
+  background: #eef2f7;
+}
+.bookmark-row.dragging {
+  opacity: 0.45;
+}
+.drag-handle {
+  color: #b0b5bd;
+  cursor: grab;
+  font-size: 10px;
+  flex: 0 0 auto;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+  line-height: 1;
+}
+.bookmark-row:hover .drag-handle,
+.bookmark-row:focus-within .drag-handle {
+  opacity: 1;
+}
+.drag-handle:active {
+  cursor: grabbing;
+}
+.bm-icon {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+.bm-title {
+  color: #1a73e8;
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 12.5px;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bm-title:hover {
+  text-decoration: underline;
+}
+/* Hide the URL preview entirely — title tooltip still shows full URL */
+.bm-url {
+  display: none !important;
+}
+.move-wrap {
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 0.12s;
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
+.bookmark-row:hover .move-wrap,
+.bookmark-row:focus-within .move-wrap {
+  opacity: 1;
+}
+/* Compact dropdown: narrow pill so one row fits without crowding title */
+.move-select {
+  width: 64px;
+  max-width: 64px;
+  padding: 1px 4px 1px 6px;
+  font-size: 11px;
+  border-radius: 999px;
+  height: 22px;
+  box-sizing: border-box;
+}
+.del-btn {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.bookmark-row:hover .del-btn,
+.bookmark-row:focus-within .del-btn {
+  opacity: 1;
 }

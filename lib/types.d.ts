@@ -98,6 +98,14 @@ interface StoredSettings {
   pendingVerification?: PendingVerification | null;
 }
 
+/* Folder entry in the flattened hierarchy list used for Move-to dropdowns. */
+interface FolderOption {
+  id: string;
+  title: string;
+  depth: number;
+  path: string;
+}
+
 /* Panel -> background requests; discriminated on `type` in the message router. */
 type PanelRequest =
   | { type: 'CAPTURE' }
@@ -110,11 +118,17 @@ type PanelRequest =
   | { type: 'MOVE_PENDING'; toFolderId: string }
   | { type: 'ORGANIZE_PREVIEW'; userPrompt: string }
   | { type: 'APPLY_ORGANIZE'; plan: OrganizePlan }
-  | { type: 'TEST_CONNECTION' };
+  | { type: 'TEST_CONNECTION' }
+  | { type: 'GET_BOOKMARK_TREE' }
+  | { type: 'MOVE_BOOKMARK'; bookmarkId: string; newParentId: string }
+  | { type: 'DELETE_BOOKMARK'; bookmarkId: string }
+  | { type: 'DELETE_FOLDER'; folderId: string }
+  | { type: 'CREATE_FOLDER'; title: string; parentId: string }
+  | { type: 'GET_FOLDER_OPTIONS' };
 
 /* Background -> panel notification after capture/verify changes pending state. */
 interface BackgroundNotification {
-  type: 'PENDING_UPDATED';
+  type: 'PENDING_UPDATED' | 'TREE_CHANGED' | 'BOOKMARKS_CHANGED';
 }
 
 /* Single reply envelope for every panel request; payload fields are optional. */
@@ -126,6 +140,8 @@ interface PanelResponse {
   categories?: Category[];
   plan?: OrganizePlan;
   result?: { applied: number };
+  tree?: ChromeBookmarkNode[];
+  folderOptions?: FolderOption[];
 }
 
 /* Muse Ember client construction options; missing fields mean fallback, not crash. */

@@ -1,4 +1,4 @@
-<!-- Side-panel page: verify card, organize prompt with preview, and capture; Settings lives on the Options page. -->
+<!-- Side-panel page: two collapsible sections — hierarchy browser (1) and organize/capture (2). -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -8,60 +8,106 @@
   </head>
   <body>
     <main class="panel">
-      <!-- Verify card: shown after auto-move so user can Keep / Undo / Move elsewhere. -->
-      <section class="card" id="verifyCard" hidden>
-        <h2>Verify placement</h2>
-        <p id="verifyText" class="muted"></p>
-        <p id="verifyReason" class="muted"></p>
-        <div class="row">
-          <button id="keepBtn" type="button">Keep</button>
-          <button id="undoBtn" type="button">Undo</button>
+      <!-- Section 1: Browse bookmarks hierarchy — folders nested, browse/move/delete. -->
+      <details class="section" id="browseSection" open>
+        <summary class="section-header">
+          <span class="section-title">📂 Browse bookmarks</span>
+          <span class="section-hint" id="treeCount" aria-live="polite"></span>
+          <span class="section-caret" aria-hidden="true">▾</span>
+        </summary>
+        <div class="section-body browse-body">
+          <div class="toolbar">
+            <input
+              id="treeSearch"
+              type="search"
+              placeholder="Filter titles or URLs…"
+              aria-label="Filter bookmarks"
+            />
+            <button id="refreshTreeBtn" type="button" title="Reload bookmark tree">↻</button>
+          </div>
+          <div class="toolbar bucket-row">
+            <label class="bucket-label" for="bucketSelect">Buckets:</label>
+            <select id="bucketSelect" aria-label="Filter by bookmark bucket">
+              <option value="all">All — show both buckets</option>
+              <option value="account">In my Google account (synced)</option>
+              <option value="device">Only on this device (local)</option>
+            </select>
+          </div>
+          <p class="hint">
+            Buckets: In my Google account (synced) vs Only on this device (local). Drag a bookmark
+            onto a folder to move it. Use ↪ Move ▾ or ✕ Delete on each item.
+          </p>
+          <div id="bookmarkTree" class="tree" aria-live="polite"></div>
+          <p id="treeError" class="error" role="alert"></p>
         </div>
-        <div class="row">
-          <select id="moveSelect" aria-label="Move elsewhere"></select>
-          <button id="moveBtn" type="button">Move elsewhere</button>
-        </div>
-        <p id="verifyError" class="error" role="alert"></p>
-      </section>
+      </details>
 
-      <!-- Organize card: freeform prompt -> preview diff -> apply, plus category list. -->
-      <section class="card">
-        <h2>Organize with prompt</h2>
-        <label for="organizePrompt">Describe how to organize</label>
-        <textarea
-          id="organizePrompt"
-          rows="3"
-          placeholder="e.g. move all AI articles to Learning, create Ideas for side projects"
-        ></textarea>
-        <div class="row">
-          <button id="previewBtn" type="button">Preview</button>
-          <button id="applyBtn" type="button" disabled>Apply preview</button>
-          <button id="refreshCats" type="button">Refresh categories</button>
-        </div>
-        <pre id="organizePreview" class="preview" hidden></pre>
-        <p id="organizeError" class="error" role="alert"></p>
-        <h3>Categories (one level)</h3>
-        <ul id="categories" class="cats"></ul>
-      </section>
+      <!-- Section 2: Smart Organize & Capture — prompt, verify, capture, settings (existing work). -->
+      <details class="section" id="organizeSection" open>
+        <summary class="section-header">
+          <span class="section-title">✨ Organize &amp; Capture</span>
+          <span class="section-hint" id="organizeHint"></span>
+          <span class="section-caret" aria-hidden="true">▾</span>
+        </summary>
+        <div class="section-body organize-body">
+          <!-- Verify card: shown after auto-move so user can Keep / Undo / Move elsewhere. -->
+          <section class="card" id="verifyCard" hidden>
+            <h2>Verify placement</h2>
+            <p id="verifyText" class="muted"></p>
+            <p id="verifyReason" class="muted"></p>
+            <div class="row">
+              <button id="keepBtn" type="button">Keep</button>
+              <button id="undoBtn" type="button">Undo</button>
+            </div>
+            <div class="row">
+              <select id="moveSelect" aria-label="Move elsewhere"></select>
+              <button id="moveBtn" type="button">Move elsewhere</button>
+            </div>
+            <p id="verifyError" class="error" role="alert"></p>
+          </section>
 
-      <!-- Settings link: opens the Options page where Muse key/prompt are edited. -->
-      <section class="card">
-        <div class="row" style="margin-top: 0; justify-content: space-between">
-          <span class="muted">Settings (API key, model, classifier prompt) live in Options.</span>
-          <button id="openSettingsBtn" type="button">Open Settings</button>
-        </div>
-      </section>
+          <!-- Organize card: freeform prompt -> preview diff -> apply, plus category list. -->
+          <section class="card">
+            <h2>Organize with prompt</h2>
+            <label for="organizePrompt">Describe how to organize</label>
+            <textarea
+              id="organizePrompt"
+              rows="3"
+              placeholder="e.g. move all AI articles to Learning, create Ideas for side projects"
+            ></textarea>
+            <div class="row">
+              <button id="previewBtn" type="button">Preview</button>
+              <button id="applyBtn" type="button" disabled>Apply preview</button>
+              <button id="refreshCats" type="button">Refresh categories</button>
+            </div>
+            <pre id="organizePreview" class="preview" hidden></pre>
+            <p id="organizeError" class="error" role="alert"></p>
+            <h3>Categories (one level)</h3>
+            <ul id="categories" class="cats"></ul>
+          </section>
 
-      <!-- Capture card: manual trigger for the same flow the shortcut runs. -->
-      <section class="card">
-        <h2>Capture</h2>
-        <p class="muted">
-          Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then asks
-          for verification here.
-        </p>
-        <button id="captureBtn" type="button">Capture active tab now</button>
-        <p id="captureError" class="error" role="alert"></p>
-      </section>
+          <!-- Capture card: manual trigger for the same flow the shortcut runs. -->
+          <section class="card">
+            <h2>Capture</h2>
+            <p class="muted">
+              Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then
+              asks for verification here.
+            </p>
+            <button id="captureBtn" type="button">Capture active tab now</button>
+            <p id="captureError" class="error" role="alert"></p>
+          </section>
+
+          <!-- Settings link: opens the Options page where Muse key/prompt are edited. -->
+          <section class="card">
+            <div class="row" style="margin-top: 0; justify-content: space-between">
+              <span class="muted"
+                >Settings (API key, model, classifier prompt) live in Options.</span
+              >
+              <button id="openSettingsBtn" type="button">Open Settings</button>
+            </div>
+          </section>
+        </div>
+      </details>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

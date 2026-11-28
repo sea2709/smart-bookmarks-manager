@@ -194,12 +194,95 @@ function moveOrCreateBookmark(opts: {
 }
 
 // Tell the side panel to re-read pending state; harmless when the panel is closed.
-function notifyPanel(): void {
+function notifyPanel(type: BackgroundNotification['type'] = 'PENDING_UPDATED'): void {
   try {
-    chrome.runtime.sendMessage({ type: 'PENDING_UPDATED' }).catch(() => {});
+    chrome.runtime.sendMessage({ type: type }).catch(() => {});
   } catch {
     /* side panel may be closed */
   }
+}
+
+// Fetch the full bookmark tree for the hierarchy browser (nested folders + bookmarks).
+function getFullTree(): Promise<ChromeBookmarkNode[]> {
+  return new Promise<ChromeBookmarkNode[]>((resolve, reject) => {
+    // chrome.bookmarks.getTree returns the entire hierarchy from the root.
+    chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve((tree as unknown as ChromeBookmarkNode[]) || []);
+    });
+  });
+}
+
+// Flatten all folders (except synthetic root "0") with depth/path for Move-to dropdowns.
+// Tolerates missing `type` by checking children vs url, mirroring side-panel logic.
+function flattenFolderOptions(
+  tree: ChromeBookmarkNode[],
+  parentPath = '',
+  depth = 0,
+): FolderOption[] {
+  const out: FolderOption[] = [];
+  const isFolder = (n: ChromeBookmarkNode): boolean => {
+    if (n.type === 'folder') return true;
+    if (n.type === 'bookmark') return false;
+    return Boolean(n.children && !n.url);
+  };
+  const walk = (node: ChromeBookmarkNode, curPath: string, curDepth: number): void => {
+    if (isFolder(node) && node.id !== '0') {
+      const path = curPath ? curPath + ' / ' + node.title : node.title;
+      out.push({ id: node.id, title: node.title, depth: curDepth, path: path });
+      (node.children || []).forEach((c: ChromeBookmarkNode) => {
+        if (isFolder(c)) walk(c, path, curDepth + 1);
+      });
+    } else {
+      // Non-folder or root container: still descend, forwarding depth.
+      (node.children || []).forEach((c: ChromeBookmarkNode) => walk(c, curPath, curDepth));
+    }
+  };
+  (tree || []).forEach((n: ChromeBookmarkNode) => walk(n, parentPath, depth));
+  return out;
+}
+
+// Move a bookmark or folder to a new parent folder.
+// chrome.bookmarks.move re-parents the node; for hierarchy browser drag-drop and dropdown.
+function moveBookmarkNode(bookmarkId: string, newParentId: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    chrome.bookmarks.move(bookmarkId, { parentId: newParentId }, () => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve();
+    });
+  });
+}
+
+// Delete a single bookmark (non-folder).
+// chrome.bookmarks.remove deletes one bookmark; bookmarks have no children to cascade.
+function deleteBookmarkNode(bookmarkId: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    chrome.bookmarks.remove(bookmarkId, () => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve();
+    });
+  });
+}
+
+// Delete a folder and its subtree. Chrome's removeTree cascades to children.
+function deleteFolderNode(folderId: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    chrome.bookmarks.removeTree(folderId, () => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve();
+    });
+  });
+}
+
+// Create a folder under the given parent for the hierarchy browser "New folder" action.
+// chrome.bookmarks.create with parentId nests under the chosen folder.
+function createFolderNode(title: string, parentId: string): Promise<ChromeBookmarkNode> {
+  return new Promise<ChromeBookmarkNode>((resolve, reject) => {
+    chrome.bookmarks.create({ title: title, parentId: parentId }, (node) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(node as unknown as ChromeBookmarkNode);
+    });
+  });
 }
 
 // Main shortcut flow: tab -> classify -> move/create -> stash pending for verification.
@@ -503,6 +586,69 @@ function onMessage(
           },
         );
       });
+    if (msg.type === 'GET_BOOKMARK_TREE')
+      return getFullTree().then(
+        (tree: ChromeBookmarkNode[]) => {
+          sendResponse({ ok: true, tree: tree });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'GET_FOLDER_OPTIONS')
+      return getFullTree().then(
+        (tree: ChromeBookmarkNode[]) => {
+          const opts = flattenFolderOptions(tree);
+          sendResponse({ ok: true, folderOptions: opts });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'MOVE_BOOKMARK')
+      return moveBookmarkNode(msg.bookmarkId, msg.newParentId).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'DELETE_BOOKMARK')
+      return deleteBookmarkNode(msg.bookmarkId).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'DELETE_FOLDER')
+      return deleteFolderNode(msg.folderId).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'CREATE_FOLDER')
+      return createFolderNode(msg.title || 'Untitled', msg.parentId).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
     return sendResponse({ ok: false, error: 'unknown message' });
   })();
   return true;
@@ -524,4 +670,19 @@ export default defineBackground(() => {
   chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {
     if (tab && tab.windowId) chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
   });
+  // Keep hierarchy browser in sync: any bookmark-tree mutation triggers a panel refresh.
+  // chrome.bookmarks events fire for create/move/remove/edit/reorder/import.
+  const onTreeChange = (): void => {
+    notifyPanel('TREE_CHANGED');
+    notifyPanel('PENDING_UPDATED');
+  };
+  try {
+    chrome.bookmarks.onCreated.addListener(onTreeChange);
+    chrome.bookmarks.onRemoved.addListener(onTreeChange);
+    chrome.bookmarks.onChanged.addListener(onTreeChange);
+    chrome.bookmarks.onMoved.addListener(onTreeChange);
+    chrome.bookmarks.onChildrenReordered.addListener(onTreeChange);
+  } catch {
+    /* older Chrome may lack some events */
+  }
 });
