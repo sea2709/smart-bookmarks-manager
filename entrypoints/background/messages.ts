@@ -1,5 +1,6 @@
 // Background message router: side-panel requests (capture/settings/organize/verify/tree).
 import { API_BASE_URL, MUSE_MODEL, STORAGE_KEYS as K } from '../../lib/defaults';
+import { filterTreeByBucket } from '../../lib/analysis';
 import { planChatFallback, planOrganizeFallback } from '../../lib/fallback';
 import { MuseClient } from '../../lib/muse_client';
 import {
@@ -13,6 +14,7 @@ import {
   moveBookmarkNode,
 } from './bookmarks';
 import { captureActiveTab } from './capture';
+import { previewCleanup, runAudit } from './analyze';
 import { applyChatPlan, applyOrganizePlan } from './organize';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
@@ -293,8 +295,11 @@ export function onMessage(
         })
         .then((r: [StoredSettings, ChromeBookmarkNode[]]) => {
           const settings = r[0] as StoredSettings;
-          const tree = r[1] as ChromeBookmarkNode[];
-          const snap = buildChatSnapshot(tree);
+          const fullTree = r[1] as ChromeBookmarkNode[];
+          const bucket: AuditBucket = (msg.bucket as AuditBucket) || 'all';
+          // Scope chat to the selected bucket ("In my Google account" vs "Only on this device" vs all).
+          const scopedTree = filterTreeByBucket(fullTree, bucket);
+          const snap = buildChatSnapshot(scopedTree);
           const client = new MuseClient({
             apiKey: settings[K.apiKey],
             baseUrl: API_BASE_URL,
@@ -304,42 +309,56 @@ export function onMessage(
             ? (msg.history as BookmarkChatTurn[]).slice(-10)
             : [];
           const userMessage = String(msg.userMessage || '');
+          // chrome.bookmarks getTree gives full tree; duplicateInfo is precomputed on scoped tree before 300-sample truncation.
+          const chatInput: PlanChatInput = {
+            history: history,
+            userMessage: userMessage,
+            folders: snap.folders,
+            bookmarks: snap.bookmarks,
+            duplicateInfo: snap.duplicateInfo,
+            bucket: bucket,
+          };
           if (!client.isConfigured()) {
-            const plan = planChatFallback({
-              history: history,
-              userMessage: userMessage,
-              folders: snap.folders,
-              bookmarks: snap.bookmarks,
-            });
+            const plan = planChatFallback(chatInput);
             sendResponse({ ok: true, chatPlan: plan });
             return;
           }
-          client
-            .planChat({
-              history: history,
-              userMessage: userMessage,
-              folders: snap.folders,
-              bookmarks: snap.bookmarks,
-            })
-            .then(
-              (plan: BookmarkChatPlan) => {
-                sendResponse({ ok: true, chatPlan: plan });
-              },
-              () => {
-                const plan = planChatFallback({
-                  history: history,
-                  userMessage: userMessage,
-                  folders: snap.folders,
-                  bookmarks: snap.bookmarks,
-                });
-                sendResponse({ ok: true, chatPlan: plan });
-              },
-            );
+          client.planChat(chatInput).then(
+            (plan: BookmarkChatPlan) => {
+              sendResponse({ ok: true, chatPlan: plan });
+            },
+            // Muse error falls back to rules so chat still answers.
+            () => {
+              const plan = planChatFallback(chatInput);
+              sendResponse({ ok: true, chatPlan: plan });
+            },
+          );
         })
         .catch((e: Error) => {
           sendResponse({ ok: false, error: e.message });
         });
     }
+    if (msg.type === 'RUN_AUDIT')
+      return runAudit((msg.bucket as AuditBucket) || 'all').then(
+        (audit: BookmarkAudit) => {
+          sendResponse({ ok: true, audit });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'AI_CLEANUP_PREVIEW')
+      return previewCleanup(
+        msg.userNote as string | undefined,
+        (msg.bucket as AuditBucket) || 'all',
+      ).then(
+        (plan: BookmarkChatPlan) => {
+          sendResponse({ ok: true, chatPlan: plan });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
     if (msg.type === 'APPLY_CHAT_PLAN')
       return applyChatPlan(msg.plan as BookmarkChatPlan).then(
         (r: { applied: number; errors: string[] }) => {

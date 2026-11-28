@@ -1,6 +1,8 @@
 // Rule-based fallback when Muse Ember is unreachable or misconfigured.
 // Never throws for normal bookmark data; returns a placement suggestion
 // the background can act on (folderId or null => Inbox).
+import { buildDuplicateInfo } from './analysis';
+
 // Split text into comparable word tokens; drops stop words so matching is on signal terms.
 function tokens(text: string): string[] {
   return String(text || '')
@@ -130,17 +132,56 @@ function countInFolder(bookmarks: BookmarkSummary[], folderId: string): number {
   return bookmarks.filter((b) => b.parentId === folderId).length;
 }
 
+// Format authoritative duplicate groups so offline chat matches cloud answer shape.
+function formatDuplicateAnswer(info: DuplicateInfo): string {
+  if (!info || info.totalGroups === 0) return 'No duplicate bookmark URLs found.';
+  const show = info.groups.slice(0, 10);
+  const fmtDate = (ts?: number): string => (ts ? new Date(ts).toISOString().slice(0, 10) : '?');
+  const lines = show
+    .map((g, i) => {
+      const copies = g.copies
+        .map(
+          (c, ci) =>
+            `  * ${ci === 0 ? '(KEEP) ' : ''}"${c.title}" — ${c.url} — folder: ${c.folderPath || '(root)'} — added ${fmtDate(c.dateAdded)} (id=${c.id})`,
+        )
+        .join('\n');
+      return `${i + 1}. ${g.normalizedUrl} (${g.copies.length} copies):\n${copies}`;
+    })
+    .join('\n');
+  let out =
+    `Found ${info.totalGroups} duplicate URL group(s), ${info.totalExtra} extra copy(ies) to remove (keep newest per group).\n` +
+    lines;
+  if (info.totalGroups > 10) out += `\n…(showing 10 of ${info.totalGroups} groups)`;
+  out +=
+    '\nDuplicate detection uses normalizeUrl (trailing slash, fragment, and tracking params stripped).';
+  return out;
+}
+
 // Answer a question from the live tree without any model call.
 function answerQuestion(
   folders: { id: string; title: string; path: string }[],
   bookmarks: BookmarkSummary[],
   rawMsg: string,
+  duplicateInfo?: DuplicateInfo,
+  bucket?: AuditBucket,
 ): string {
   const msg = cleanQuery(rawMsg).toLowerCase();
   const totalFolders = folders.length;
   const totalBookmarks = bookmarks.length;
+  const bucketSuffix = bucket === 'account' ? ' [Account]' : bucket === 'device' ? ' [Device]' : '';
+  // Duplicate question uses precomputed groups (normalizeUrl on full tree).
+  if (/dupe|duplicat|same url|multiple copies|repeated url/.test(msg)) {
+    const info =
+      duplicateInfo ||
+      buildDuplicateInfo(
+        (bookmarks || []) as (BookmarkSummary & { folderPath?: string })[],
+        folders,
+      );
+    const dupAns = formatDuplicateAnswer(info);
+    return bucketSuffix ? bucketSuffix + ' ' + dupAns : dupAns;
+  }
   if (/how many|count|total/.test(msg) && /folder/.test(msg)) {
-    return `You have ${totalFolders} folder${totalFolders === 1 ? '' : 's'} and ${totalBookmarks} bookmark${totalBookmarks === 1 ? '' : 's'}.`;
+    return `You have ${totalFolders} folder${totalFolders === 1 ? '' : 's'} and ${totalBookmarks} bookmark${totalBookmarks === 1 ? '' : 's'}${bucketSuffix}.`;
   }
   if (/how many|count|total/.test(msg) && /bookmark/.test(msg)) {
     const m = msg.match(/in (?:folder )?(.+)/);
@@ -156,7 +197,7 @@ function answerQuestion(
           '.'
         );
     }
-    return `You have ${totalBookmarks} bookmark(s) across ${totalFolders} folder(s).`;
+    return `You have ${totalBookmarks} bookmark(s) across ${totalFolders} folder(s)${bucketSuffix}.`;
   }
   if (/list|show|what.*folder/.test(msg)) {
     if (/bookmark/.test(msg)) {
@@ -203,6 +244,7 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
   const isQuestion =
     /\?$/.test(msg) ||
     /^(what|how many|how much|list|show|which|find|search|do i|does|when|where)\b/i.test(msg) ||
+    /dupe|duplicat|same url|multiple copies|repeated url/.test(low) ||
     (/\bquestion\b/i.test(low) && low.length < 80);
 
   // ---- CREATE FOLDER: create folder "X" [in Y] ----
@@ -442,7 +484,7 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
 
   // ---- QUESTIONS / UNKNOWN ----
   if (isQuestion || !actions.length) {
-    const answer = answerQuestion(folders, bookmarks, msg);
+    const answer = answerQuestion(folders, bookmarks, msg, input.duplicateInfo, input.bucket);
     if (isQuestion || /^(what|how|list|show|find|search)/i.test(msg) || msg.endsWith('?')) {
       return { answer, actions: [], source: 'fallback' };
     }
@@ -453,4 +495,39 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     };
   }
   return { answer: 'No actions.', actions: [], source: 'fallback' };
+}
+
+// Build a rule-based cleanup plan from an audit when AI is offline.
+// Safe-first: duplicates and empty folders are auto-safe; broken needs confirmation.
+export function planCleanupFallback(audit: BookmarkAudit): BookmarkChatPlan {
+  const findings = (audit && audit.findings) || [];
+  const safe: AuditFinding[] = findings.filter((f) => f.sampleOps && f.sampleOps.length > 0);
+  const ops: ChatOp[] = [];
+  safe.forEach((f) => {
+    (f.sampleOps || []).forEach((op) => {
+      // Deduplicate identical ops (same bookmarkId deleted twice via broken+duplicate overlap).
+      const sig = JSON.stringify(op);
+      if (!ops.some((o) => JSON.stringify(o) === sig)) ops.push(op);
+    });
+  });
+  const parts: string[] = [];
+  safe.forEach((f) => {
+    parts.push(f.title + ' (' + f.count + ')');
+  });
+  let answer = audit && audit.summary ? audit.summary + ' ' : 'Audit ready. ';
+  if (ops.length === 0) {
+    answer += 'No safe auto-fixes — all findings need manual review.';
+  } else {
+    answer +=
+      'Proposed cleanup (rule-based): ' +
+      parts.join(', ') +
+      '. ' +
+      'Apply reviews each delete first; undo is available after apply.';
+  }
+  return {
+    answer,
+    actions: ops,
+    note: 'Fallback cleanup — duplicates, empty folders, merges, tracking, broken.',
+    source: 'fallback',
+  };
 }

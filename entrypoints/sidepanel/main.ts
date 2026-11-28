@@ -1,7 +1,14 @@
-/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + organize/capture (3). */
+/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + organize/capture (4). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
-import { planChatFallback } from '../../lib/fallback';
+import {
+  analyzeTree,
+  buildDuplicateInfo,
+  buildRuleCleanupPlan,
+  filterTreeByBucket,
+  projectHealthAfterCleanup,
+} from '../../lib/analysis';
+import { planChatFallback, planCleanupFallback } from '../../lib/fallback';
 
 // Shorthand for getElementById; keeps UI wiring terse.
 function $(id: string): HTMLElement {
@@ -61,6 +68,33 @@ let chatHistory: BookmarkChatTurn[] = [];
 let pendingChatPlan: BookmarkChatPlan | null = null;
 // True while a chat request is in flight; disables the send button to prevent doubles.
 let chatBusy = false;
+// Selected chat bucket: all | account (synced) | device (local) — scopes chat snapshot.
+let chatBucket: 'all' | 'account' | 'device' = 'all';
+// --- Analyze & Cleanup state ---
+// Latest audit result from analyzeTree; drives health ring and findings list.
+let lastAudit: BookmarkAudit | null = null;
+// Findings user checked to include in the next local cleanup preview.
+const auditSelectedKinds = new Set<string>([
+  'duplicates',
+  'empty_folders',
+  'duplicate_folders',
+  'tracking',
+  'broken',
+]);
+// Previewed cleanup plan from local selections or AI; cleared after apply/discard.
+let pendingAuditPlan: BookmarkChatPlan | null = null;
+// Selected audit bucket: all | account (synced) | device (local) — scoped analysis.
+let auditBucket: 'all' | 'account' | 'device' = 'all';
+// True while audit or AI cleanup is running; disables buttons to prevent doubles.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+let auditBusy = false;
+// True after first audit completes; controls empty-state vs results.
+let hasAuditedOnce = false;
+// Findings filter text, collapsed findings, and persisted history.
+let auditFindingsFilter = '';
+const auditCollapsed = new Set<string>();
+let auditHistoryCache: AuditHistoryEntry[] = [];
+const AUDIT_HISTORY_KEY = 'auditHistory';
 
 /* ---------- Direct chrome.bookmarks fallback (avoids "unknown message" when background is stale) ---------- */
 
@@ -690,6 +724,25 @@ function renderMovePickerList(bookmarkId: string, currentParentId: string, query
 function applyTree(tree: ChromeBookmarkNode[]): void {
   lastTree = tree || [];
   folderOptions = buildFolderOptions(lastTree);
+  // Sync chat bucket hint to new tree counts.
+  if (typeof chatBucket !== 'undefined') {
+    // Small timeout to ensure chatBucket is initialized on first load.
+    try {
+      const chatHint = $('chatHint') as HTMLElement | null;
+      if (chatHint) {
+        const snap = buildChatSnapshot();
+        chatHint.textContent =
+          snap.folders.length +
+          ' folders · ' +
+          snap.bookmarks.length +
+          ' bookmarks (' +
+          chatBucketLabel(chatBucket) +
+          ')';
+      }
+    } catch {
+      // ignore missing chat element on first load
+    }
+  }
   // First load: start collapsed, expanding only the Bookmarks bar for orientation.
   // The user can Expand all or toggle individual folders.
   if (!hasInitializedTree && lastTree.length) {
@@ -1300,12 +1353,15 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
 /* ---------- Bookmark chat — conversational moves/creates/edits + Q&A ---------- */
 
 // Build the compact folder/bookmark snapshot the chat model needs from the live tree; keeps all Chrome fields.
+// Scoped to the active chatBucket via filterTreeByBucket; duplicateInfo is precomputed on scoped full list before truncation.
 function buildChatSnapshot(): {
   folders: { id: string; title: string; path: string }[];
   bookmarks: BookmarkSummary[];
+  duplicateInfo: DuplicateInfo;
 } {
   const folders: { id: string; title: string; path: string }[] = [];
   const bookmarks: BookmarkSummary[] = [];
+  const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
     if (n.type === 'folder') return true;
     if (n.type === 'bookmark') return false;
@@ -1317,7 +1373,7 @@ function buildChatSnapshot(): {
       folders.push({ id: node.id, title: node.title, path: next });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (!isFolder(node) && node.url) {
-      bookmarks.push({
+      const bm: BookmarkSummary = {
         id: node.id,
         title: node.title,
         url: node.url,
@@ -1329,13 +1385,17 @@ function buildChatSnapshot(): {
         folderType: node.folderType,
         syncing: node.syncing,
         unmodifiable: node.unmodifiable,
-      });
+      };
+      bookmarks.push(bm);
+      bookmarksWithPath.push({ ...bm, folderPath: path || '(root)' });
     } else {
       (node.children || []).forEach((c) => walk(c, path));
     }
   };
-  (lastTree || []).forEach((n) => walk(n, ''));
-  return { folders, bookmarks: bookmarks.slice(0, 300) };
+  const scoped = filterTreeByBucket(lastTree || [], chatBucket);
+  (scoped || []).forEach((n) => walk(n, ''));
+  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders);
+  return { folders, bookmarks: bookmarks.slice(0, 300), duplicateInfo };
 }
 
 // Resolve an id to a short display title; falls back to the id when unknown.
@@ -1644,6 +1704,8 @@ function submitChatMessage(text: string): void {
       userMessage: msgText,
       folders: snap.folders,
       bookmarks: snap.bookmarks,
+      duplicateInfo: snap.duplicateInfo,
+      bucket: chatBucket,
     });
     removeTypingIndicator();
     setChatBusy(false);
@@ -1655,7 +1717,12 @@ function submitChatMessage(text: string): void {
     if (hint)
       hint.textContent = snap.folders.length + ' folders · ' + snap.bookmarks.length + ' bookmarks';
   };
-  send({ type: 'CHAT_PREVIEW', history: chatHistory.slice(), userMessage: msgText })
+  send({
+    type: 'CHAT_PREVIEW',
+    history: chatHistory.slice(),
+    userMessage: msgText,
+    bucket: chatBucket,
+  })
     .then((r: PanelResponse) => {
       removeTypingIndicator();
       setChatBusy(false);
@@ -1713,6 +1780,1090 @@ function applyPendingChatPlan(): void {
     refreshTree();
     refreshCategories();
     refreshPending();
+  };
+  send({ type: 'APPLY_CHAT_PLAN', plan: plan })
+    .then((r: PanelResponse) => {
+      if (!r.ok) {
+        if (r.error === 'unknown message') {
+          applyChatPlanDirect(plan)
+            .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
+            .catch((e: Error) => doApply(null, e.message));
+          return;
+        }
+        doApply(null, r.error || 'apply failed');
+        return;
+      }
+      doApply(r.result || { applied: plan.actions.length }, null);
+    })
+    .catch(() => {
+      applyChatPlanDirect(plan)
+        .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
+        .catch((e: Error) => doApply(null, e.message));
+    });
+}
+
+/* ---------- Analyze & Cleanup — health audit, findings, cleanup plan ---------- */
+
+// Color for the health ring; red->amber->green based on score.
+function healthColor(score: number): string {
+  if (score >= 85) return '#188038';
+  if (score >= 70) return '#1a73e8';
+  if (score >= 45) return '#b06000';
+  return '#b3261e';
+}
+
+// Format a timestamp for stats (e.g. "Nov 2024").
+function formatDate(ts: number | null): string {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  } catch {
+    return '—';
+  }
+}
+
+// Set audit busy state on buttons + hint.
+function setAuditBusy(busy: boolean): void {
+  auditBusy = busy;
+  const runBtn = $('runAuditBtn') as HTMLButtonElement | null;
+  const aiBtn = $('aiCleanupBtn') as HTMLButtonElement | null;
+  if (runBtn) {
+    runBtn.disabled = busy;
+    runBtn.textContent = busy ? 'Scanning…' : '🔍 Run analysis';
+  }
+  if (aiBtn) {
+    aiBtn.disabled = busy;
+    aiBtn.textContent = busy ? 'Thinking…' : '✨ Ask AI to suggest cleanup';
+  }
+  const hint = $('auditHint') as HTMLElement | null;
+  if (hint)
+    hint.textContent = busy ? 'Scanning…' : lastAudit ? lastAudit.summary.split('.')[0] : '';
+  const status = $('auditStatus') as HTMLElement | null;
+  if (status && busy) status.textContent = 'Scanning bookmark tree…';
+}
+
+// Persist audit history (last 10) for sparkline and delta.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function loadAuditHistory(): AuditHistoryEntry[] {
+  return auditHistoryCache || [];
+}
+
+// Save current audit to history; chrome.storage.local persists across sessions.
+function saveAuditHistory(audit: BookmarkAudit): void {
+  const entry: AuditHistoryEntry = {
+    scannedAt: audit.scannedAt,
+    healthScore: audit.healthScore,
+    grade: audit.grade,
+    bucket: (audit.bucket as AuditBucket) || auditBucket,
+    bookmarks: audit.totals.bookmarks,
+    folders: audit.totals.folders,
+  };
+  auditHistoryCache = [...auditHistoryCache, entry].slice(-10);
+  try {
+    // chrome.storage.local writes history for sparkline; no sync.
+    chrome.storage.local
+      .set({ [AUDIT_HISTORY_KEY]: auditHistoryCache } as Record<string, unknown>)
+      .catch(() => {});
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+// Build a tiny inline SVG sparkline for health history (aria-hidden + label).
+function renderSparkline(): void {
+  const wrap = $('auditHistorySpark') as HTMLElement | null;
+  if (!wrap) return;
+  const hist = auditHistoryCache.filter((h) => h.bucket === auditBucket || auditBucket === 'all');
+  if (hist.length < 2) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  wrap.innerHTML = '';
+  const scores = hist.map((h) => h.healthScore);
+  const min = Math.min(...scores, 0);
+  const max = Math.max(...scores, 100);
+  const w = 120;
+  const h = 28;
+  const pad = 4;
+  const xStep = scores.length === 1 ? 0 : (w - pad * 2) / (scores.length - 1);
+  const points = scores
+    .map((s, i) => {
+      const x = pad + i * xStep;
+      const y = pad + (1 - (s - min) / (max - min || 1)) * (h - pad * 2);
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    })
+    .join(' ');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('width', String(w));
+  svg.setAttribute('height', String(h));
+  svg.setAttribute('aria-label', 'Health history ' + scores.join(', '));
+  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  poly.setAttribute('points', points);
+  poly.setAttribute('fill', 'none');
+  poly.setAttribute('stroke', '#1a73e8');
+  poly.setAttribute('stroke-width', '1.5');
+  svg.appendChild(poly);
+  const label = document.createElement('span');
+  label.className = 'spark-label';
+  label.textContent =
+    scores[0] +
+    ' → ' +
+    scores[scores.length - 1] +
+    ' (' +
+    (scores[scores.length - 1] - scores[0] >= 0 ? '+' : '') +
+    (scores[scores.length - 1] - scores[0]) +
+    ')';
+  const svgWrap = document.createElement('div');
+  svgWrap.className = 'sparkline';
+  svgWrap.appendChild(svg);
+  wrap.appendChild(svgWrap);
+  wrap.appendChild(label);
+}
+
+// Render health breakdown rows (deductions) with title tooltip.
+function renderBreakdown(audit: BookmarkAudit): void {
+  const wrap = $('healthBreakdown') as HTMLElement | null;
+  const list = $('breakdownList') as HTMLElement | null;
+  if (!wrap || !list) return;
+  const ring = $('healthRing') as HTMLElement | null;
+  if (ring) {
+    const parts = (audit.breakdown || []).map((b) => b.label + ' -' + b.deduction);
+    ring.title = parts.length
+      ? 'Deductions: ' + parts.join(', ')
+      : 'No deductions — perfect health';
+    ring.setAttribute('aria-label', 'Health ' + audit.healthScore + ' out of 100, ' + audit.grade);
+  }
+  if (!audit.breakdown || audit.breakdown.length === 0) {
+    wrap.hidden = false;
+    list.innerHTML = '<div class="muted">No deductions — all checks pass.</div>';
+    return;
+  }
+  wrap.hidden = false;
+  list.innerHTML = '';
+  audit.breakdown.forEach((b) => {
+    const row = document.createElement('div');
+    row.className = 'breakdown-row';
+    const l = document.createElement('span');
+    l.textContent = b.label;
+    const v = document.createElement('b');
+    v.textContent = '-' + b.deduction;
+    row.appendChild(l);
+    row.appendChild(v);
+    list.appendChild(row);
+  });
+}
+
+// Render account vs device compare when bucket is "all" and two buckets exist.
+function renderBucketCompare(audit: BookmarkAudit, tree: ChromeBookmarkNode[]): void {
+  const wrap = $('auditCompare') as HTMLElement | null;
+  if (!wrap) return;
+  if (audit.bucket !== 'all' || !audit.hasTwoBuckets) {
+    wrap.hidden = true;
+    wrap.innerHTML = '';
+    return;
+  }
+  const accountAudit = analyzeTree(filterTreeByBucket(tree, 'account'), Date.now(), 'account');
+  const deviceAudit = analyzeTree(filterTreeByBucket(tree, 'device'), Date.now(), 'device');
+  wrap.hidden = false;
+  wrap.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'muted';
+  title.style.fontSize = '11px';
+  title.textContent = 'Bucket comparison (auto-scoped per bucket)';
+  const grid = document.createElement('div');
+  grid.className = 'compare-grid';
+  const mkCard = (label: string, a: BookmarkAudit): HTMLElement => {
+    const card = document.createElement('div');
+    card.className = 'compare-card';
+    const h = document.createElement('h5');
+    h.textContent = label + ' — ' + a.healthScore + '/100 (' + a.grade + ')';
+    card.appendChild(h);
+    const rows: Array<[string, string]> = [
+      ['bookmarks', String(a.totals.bookmarks)],
+      ['folders', String(a.totals.folders)],
+      ['duplicates', String(a.totals.duplicateBookmarks)],
+      ['empty', String(a.totals.emptyFolders)],
+    ];
+    rows.forEach(([k, v]) => {
+      const r = document.createElement('div');
+      r.className = 'compare-row';
+      const kk = document.createElement('span');
+      kk.textContent = k;
+      kk.className = 'muted';
+      const vv = document.createElement('b');
+      vv.textContent = v;
+      r.appendChild(kk);
+      r.appendChild(vv);
+      card.appendChild(r);
+    });
+    return card;
+  };
+  grid.appendChild(mkCard('Account', accountAudit));
+  grid.appendChild(mkCard('Device', deviceAudit));
+  wrap.appendChild(title);
+  wrap.appendChild(grid);
+}
+
+// Update sticky bar visibility and text based on selection.
+function updateAuditSticky(): void {
+  const bar = $('auditStickyBar') as HTMLElement | null;
+  const txt = $('auditStickyText') as HTMLElement | null;
+  if (!bar || !txt) return;
+  if (!lastAudit || !hasAuditedOnce) {
+    bar.hidden = true;
+    return;
+  }
+  const selectedCount = auditSelectedKinds.size;
+  const pendingOps = pendingAuditPlan ? pendingAuditPlan.actions.length : 0;
+  if (selectedCount === 0 && pendingOps === 0) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  txt.textContent =
+    selectedCount +
+    ' finding(s) checked' +
+    (pendingOps ? ' · ' + pendingOps + ' op(s) in preview' : ' · not yet previewed');
+  const gen = $('auditStickyGenerate') as HTMLButtonElement | null;
+  if (gen) gen.disabled = selectedCount === 0;
+}
+
+// Filter findings by search text (title/path/url).
+function findingMatches(f: AuditFinding, q: string): boolean {
+  if (!q) return true;
+  const lower = q.toLowerCase();
+  if (f.title.toLowerCase().includes(lower)) return true;
+  if (
+    (f.items || []).some(
+      (it) =>
+        (it.title || '').toLowerCase().includes(lower) ||
+        (it.url || '').toLowerCase().includes(lower) ||
+        (it.path || '').toLowerCase().includes(lower),
+    )
+  )
+    return true;
+  return false;
+}
+
+// Toggle collapse for a single finding kind.
+function toggleFindingCollapsed(kind: string): void {
+  if (auditCollapsed.has(kind)) auditCollapsed.delete(kind);
+  else auditCollapsed.add(kind);
+  // Re-render only the affected card's collapsed class; cheapest is re-render findings.
+  if (lastAudit) renderFindings(lastAudit);
+}
+
+// Highlight and scroll to a finding by kind (used by suggestions and domains).
+function highlightFinding(kind: string): void {
+  auditCollapsed.delete(kind);
+  if (lastAudit) renderFindings(lastAudit);
+  requestAnimationFrame(() => {
+    const card = document.querySelector(`.finding[data-kind="${kind}"]`) as HTMLElement | null;
+    if (!card) return;
+    card.classList.add('is-highlighted');
+    setTimeout(() => card.classList.remove('is-highlighted'), 1800);
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
+}
+
+// Render a healthy empty state when no tree is available.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function renderAuditEmpty(msg: string): void {
+  const empty = $('auditEmpty') as HTMLElement | null;
+  if (empty) {
+    empty.hidden = false;
+    empty.textContent = msg;
+  }
+  ($('auditHealth') as HTMLElement).hidden = true;
+  ($('auditDomains') as HTMLElement).hidden = true;
+  ($('auditSuggestions') as HTMLElement).hidden = true;
+  ($('auditFindings') as HTMLElement).hidden = true;
+}
+
+// Build one stat tile for the health card.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function statTile(value: string, label: string): string {
+  return '<div class="stat"><b>' + value + '</b><span>' + label + '</span></div>';
+}
+
+// Render the full audit result: health ring, stats, domains, suggestions, findings.
+function renderAudit(audit: BookmarkAudit): void {
+  lastAudit = audit;
+  hasAuditedOnce = true;
+  setAuditBusy(false);
+  // Persist history for sparkline; load first if cache empty.
+  try {
+    chrome.storage.local
+      .get(AUDIT_HISTORY_KEY)
+      .then((r) => {
+        const prev = Array.isArray(r[AUDIT_HISTORY_KEY]) ? r[AUDIT_HISTORY_KEY] : [];
+        auditHistoryCache = prev.slice(-9);
+        saveAuditHistory(audit);
+        renderSparkline();
+      })
+      .catch(() => {
+        saveAuditHistory(audit);
+        renderSparkline();
+      });
+  } catch {
+    saveAuditHistory(audit);
+    renderSparkline();
+  }
+
+  const treeForCompare = lastTree.length ? lastTree : [];
+  // Empty bucket: show helpful empty state with switch CTA, hide health.
+  if (audit.totals.bookmarks === 0 && auditBucket !== 'all') {
+    ($('auditEmpty') as HTMLElement).hidden = false;
+    const emptyText = $('auditEmptyText') as HTMLElement | null;
+    if (emptyText)
+      emptyText.textContent =
+        auditBucket === 'account'
+          ? 'No bookmarks in this Google account bucket.'
+          : 'No bookmarks on this device bucket.';
+    const act = $('auditEmptyAction') as HTMLElement | null;
+    const btn = $('auditEmptySwitch') as HTMLButtonElement | null;
+    if (act && btn) {
+      act.hidden = false;
+      const other = auditBucket === 'account' ? 'device' : 'account';
+      btn.textContent = 'Switch to ' + (other === 'account' ? 'Account' : 'Device') + ' →';
+      btn.onclick = () => setAuditBucket(other as 'account' | 'device');
+    }
+    ($('auditHealth') as HTMLElement).hidden = true;
+    const cmp = $('auditCompare') as HTMLElement | null;
+    if (cmp) cmp.hidden = true;
+    ($('auditDomains') as HTMLElement).hidden = true;
+    ($('auditSuggestions') as HTMLElement).hidden = true;
+    ($('auditFindings') as HTMLElement).hidden = true;
+    ($('auditFindingsToolbar') as HTMLElement).hidden = true;
+    updateAuditSticky();
+    const hint = $('auditHint') as HTMLElement | null;
+    if (hint) hint.textContent = 'Empty bucket';
+    return;
+  } else {
+    ($('auditEmpty') as HTMLElement).hidden = true;
+  }
+  ($('auditEmpty') as HTMLElement).hidden = true;
+  const health = $('auditHealth') as HTMLElement;
+  health.hidden = false;
+  const ring = $('healthRing') as HTMLElement;
+  const scoreEl = $('healthScore') as HTMLElement;
+  const gradeEl = $('healthGrade') as HTMLElement;
+  const color = healthColor(audit.healthScore);
+  ring.style.setProperty('--hv', String(audit.healthScore));
+  ring.style.setProperty('--hc', color);
+  scoreEl.textContent = String(audit.healthScore);
+  gradeEl.textContent = audit.grade;
+  ring.setAttribute('aria-label', 'Health ' + audit.healthScore + ' out of 100, ' + audit.grade);
+  renderBreakdown(audit);
+  ($('auditSummary') as HTMLElement).textContent = audit.summary;
+  const stats = $('auditStats') as HTMLElement;
+  const worstKind = (audit.findings || []).slice().sort((a, b) => {
+    const sev = { high: 3, medium: 2, low: 1 } as Record<string, number>;
+    return sev[b.severity] - sev[a.severity] || b.count - a.count;
+  })[0];
+  const mkStat = (val: string, lab: string, kind: string): string => {
+    const isWorst = worstKind && worstKind.kind === kind;
+    return `<div class="stat${isWorst ? ' is-worst' : ''}"><b>${val}</b><span>${lab}${isWorst ? ' ⚠' : ''}</span></div>`;
+  };
+  stats.innerHTML =
+    mkStat(String(audit.totals.bookmarks), 'bookmarks', '') +
+    mkStat(String(audit.totals.folders), 'folders', '') +
+    mkStat(String(audit.totals.avgPerFolder), 'avg / folder', '') +
+    mkStat(String(audit.totals.duplicateBookmarks), 'dupeats', 'duplicates') +
+    mkStat(String(audit.totals.emptyFolders), 'empty folders', 'empty_folders') +
+    mkStat(formatDate(audit.totals.oldestAdded), 'oldest', '');
+  const hint = $('auditHint') as HTMLElement | null;
+  if (hint) hint.textContent = audit.healthScore + '/100 · ' + audit.grade;
+  const status = $('auditStatus') as HTMLElement | null;
+  if (status)
+    status.textContent =
+      'Scanned ' +
+      new Date(audit.scannedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+      ' · ' +
+      audit.bucket;
+  // Domains — clickable to filter Browse by domain.
+  const domainsWrap = $('auditDomains') as HTMLElement;
+  const domainList = $('auditDomainList') as HTMLElement;
+  domainList.innerHTML = '';
+  if (audit.domains && audit.domains.length) {
+    domainsWrap.hidden = false;
+    const max = audit.domains[0].count || 1;
+    audit.domains.forEach((d) => {
+      const row = document.createElement('div');
+      row.className = 'domain-row';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = d.domain;
+      btn.title = 'Filter Browse by ' + d.domain;
+      btn.addEventListener('click', () => {
+        const search = $('treeSearch') as HTMLInputElement | null;
+        if (search) {
+          search.value = d.domain;
+          search.dispatchEvent(new Event('input'));
+        }
+        document.querySelector('#browseSection')?.scrollIntoView({ behavior: 'smooth' });
+      });
+      const bar = document.createElement('span');
+      bar.className = 'domain-bar';
+      const fill = document.createElement('i');
+      fill.style.width = Math.round((d.count / max) * 100) + '%';
+      bar.appendChild(fill);
+      const meta = document.createElement('span');
+      meta.textContent = d.count + ' · ' + d.pct + '%';
+      meta.className = 'muted';
+      row.appendChild(btn);
+      row.appendChild(bar);
+      row.appendChild(meta);
+      domainList.appendChild(row);
+    });
+  } else {
+    domainsWrap.hidden = true;
+  }
+  renderBucketCompare(audit, treeForCompare);
+  // Suggestions — clickable to select the linked finding and highlight it.
+  const suggWrap = $('auditSuggestions') as HTMLElement;
+  const suggList = $('auditSuggestionList') as HTMLElement;
+  suggList.innerHTML = '';
+  if (audit.suggestions && audit.suggestions.length) {
+    suggWrap.hidden = false;
+    audit.suggestions.forEach((s) => {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const b = document.createElement('b');
+      b.textContent = s.title;
+      const span = document.createElement('span');
+      span.textContent = s.description;
+      btn.appendChild(b);
+      btn.appendChild(span);
+      const map: Record<string, AuditFindingKind> = {
+        's-dup': 'duplicates',
+        's-empty': 'empty_folders',
+        's-dupfolder': 'duplicate_folders',
+        's-orphan': 'orphans',
+        's-broken': 'broken',
+        's-tracking': 'tracking',
+        's-stale': 'stale',
+      };
+      const kind = map[s.id];
+      if (kind) {
+        btn.title = 'Jump to ' + s.title;
+        btn.addEventListener('click', () => {
+          auditSelectedKinds.add(kind);
+          // Keep manual kinds selectable even without ops.
+          highlightFinding(kind);
+          updateAuditSticky();
+          refreshLocalCleanupPreview();
+        });
+      }
+      li.appendChild(btn);
+      suggList.appendChild(li);
+    });
+  } else {
+    suggWrap.hidden = true;
+  }
+  renderFindings(audit);
+  hideAuditCleanupPlan();
+  const aiNote = $('auditAiNote') as HTMLElement | null;
+  if (aiNote) aiNote.hidden = true;
+  updateAuditSticky();
+}
+
+// Render findings list with checkboxes; selection drives local cleanup preview.
+function renderFindings(audit: BookmarkAudit): void {
+  const wrap = $('auditFindings') as HTMLElement;
+  const toolbar = $('auditFindingsToolbar') as HTMLElement | null;
+  const countEl = $('auditSelectionCount') as HTMLElement | null;
+  wrap.innerHTML = '';
+  if (!audit.findings || audit.findings.length === 0) {
+    if (toolbar) toolbar.hidden = true;
+    wrap.hidden = false;
+    const empty = document.createElement('div');
+    empty.className = 'audit-empty';
+    empty.textContent = 'No issues — your collection is in good shape.';
+    wrap.appendChild(empty);
+    if (countEl) countEl.textContent = '';
+    updateAuditSticky();
+    return;
+  }
+  const filtered = audit.findings.filter((f) => findingMatches(f, auditFindingsFilter));
+  if (filtered.length === 0) {
+    wrap.hidden = false;
+    const empty = document.createElement('div');
+    empty.className = 'audit-empty';
+    empty.textContent = 'No findings match "' + auditFindingsFilter + '".';
+    wrap.appendChild(empty);
+    if (toolbar) toolbar.hidden = false;
+    if (countEl) countEl.textContent = '0 of ' + audit.findings.length + ' shown';
+    updateAuditSticky();
+    return;
+  }
+  if (toolbar) toolbar.hidden = false;
+  if (countEl)
+    countEl.textContent =
+      filtered.length +
+      ' of ' +
+      audit.findings.length +
+      ' shown · ' +
+      auditSelectedKinds.size +
+      ' checked';
+  wrap.hidden = false;
+  // Sorted by severity then count for scannability.
+  const sorted = [...filtered].sort((a, b) => {
+    const sev = { high: 3, medium: 2, low: 1 } as Record<string, number>;
+    return sev[b.severity] - sev[a.severity] || b.count - a.count;
+  });
+  sorted.forEach((f) => {
+    const isManualOnly = !f.sampleOps || f.sampleOps.length === 0;
+    const card = document.createElement('article');
+    card.className = 'finding' + (auditCollapsed.has(f.kind) ? ' is-collapsed' : '');
+    card.dataset.kind = f.kind;
+    const head = document.createElement('div');
+    head.className = 'finding-head';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.className = 'finding-check';
+    chk.checked = auditSelectedKinds.has(f.kind);
+    chk.setAttribute('aria-label', 'Include ' + f.title + ' in cleanup');
+    // All kinds are selectable; manual-only kinds produce no ops but inform AI/preview note.
+    chk.title = isManualOnly
+      ? 'Manual only — will be noted in preview, no auto-delete'
+      : 'Include in cleanup plan';
+    chk.addEventListener('change', () => {
+      if (chk.checked) auditSelectedKinds.add(f.kind);
+      else auditSelectedKinds.delete(f.kind);
+      refreshLocalCleanupPreview();
+      if (countEl)
+        countEl.textContent =
+          filtered.length +
+          ' of ' +
+          audit.findings.length +
+          ' shown · ' +
+          auditSelectedKinds.size +
+          ' checked';
+      updateAuditSticky();
+    });
+    const title = document.createElement('span');
+    title.className = 'finding-title';
+    title.textContent = f.title;
+    const badge = document.createElement('span');
+    badge.className = 'finding-count sev-' + f.severity;
+    badge.textContent = String(f.count);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'finding-toggle';
+    toggle.textContent = auditCollapsed.has(f.kind) ? '▸' : '▾';
+    toggle.title = auditCollapsed.has(f.kind) ? 'Expand' : 'Collapse';
+    toggle.setAttribute(
+      'aria-label',
+      (auditCollapsed.has(f.kind) ? 'Expand ' : 'Collapse ') + f.title,
+    );
+    toggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleFindingCollapsed(f.kind);
+    });
+    head.appendChild(chk);
+    head.appendChild(title);
+    head.appendChild(badge);
+    if (isManualOnly) {
+      const manual = document.createElement('span');
+      manual.className = 'finding-manual';
+      manual.textContent = '🔒 manual';
+      manual.title = 'No safe batch operation — manual review required';
+      head.appendChild(manual);
+    }
+    head.appendChild(toggle);
+    head.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('input, button')) return;
+      toggleFindingCollapsed(f.kind);
+    });
+    card.appendChild(head);
+    const body = document.createElement('div');
+    body.className = 'finding-body';
+    const desc = document.createElement('p');
+    desc.className = 'finding-desc';
+    desc.textContent = f.description;
+    body.appendChild(desc);
+    if (f.items && f.items.length) {
+      const ul = document.createElement('ul');
+      ul.className = 'finding-items';
+      f.items.slice(0, 20).forEach((it) => {
+        const li = document.createElement('li');
+        const label = it.title || it.path || it.url || it.id;
+        li.textContent = label + (it.extra ? ' — ' + it.extra : '');
+        if (it.url || it.path) li.title = (it.path ? it.path + ' · ' : '') + (it.url || '');
+        ul.appendChild(li);
+      });
+      body.appendChild(ul);
+      if ((f.items || []).length > 20) {
+        const more = document.createElement('div');
+        more.className = 'finding-more';
+        more.textContent = '+ ' + (f.count - Math.min(20, f.items.length)) + ' more';
+        body.appendChild(more);
+      }
+    } else {
+      const none = document.createElement('div');
+      none.className = 'finding-none';
+      none.textContent = 'Manual fix suggested — no safe batch delete.';
+      body.appendChild(none);
+    }
+    card.appendChild(body);
+    wrap.appendChild(card);
+  });
+  updateAuditSticky();
+}
+
+// Hide the cleanup preview card and clear its state.
+function hideAuditCleanupPlan(): void {
+  const card = $('auditCleanupCard') as HTMLElement | null;
+  if (card) card.hidden = true;
+  const list = $('auditCleanupList') as HTMLElement | null;
+  if (list) list.innerHTML = '';
+  const summary = $('auditCleanupSummary') as HTMLElement | null;
+  if (summary) summary.textContent = '';
+  const title = $('auditCleanupTitle') as HTMLElement | null;
+  if (title) title.textContent = 'Cleanup preview — review before applying';
+  const proj = $('auditProjected') as HTMLElement | null;
+  if (proj) proj.textContent = '';
+  const bulk = $('auditBulkHint') as HTMLElement | null;
+  if (bulk) bulk.textContent = '';
+  pendingAuditPlan = null;
+  const err = $('auditApplyError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  updateAuditSticky();
+}
+
+// Show a cleanup plan in the preview card (reuses chat-action visuals).
+function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
+  pendingAuditPlan = plan;
+  const card = $('auditCleanupCard') as HTMLElement | null;
+  const list = $('auditCleanupList') as HTMLElement | null;
+  const summary = $('auditCleanupSummary') as HTMLElement | null;
+  const title = $('auditCleanupTitle') as HTMLElement | null;
+  const proj = $('auditProjected') as HTMLElement | null;
+  const bulk = $('auditBulkHint') as HTMLElement | null;
+  const applyBtn = $('auditApplyBtn') as HTMLButtonElement | null;
+  if (!card || !list) return;
+  list.innerHTML = '';
+  if (summary) summary.textContent = plan.answer || 'Review the actions below.';
+  // Dynamic title counts + projected health.
+  const delCount = (plan.actions || []).filter(
+    (a) => a.op === 'delete_bookmark' || a.op === 'delete_folder',
+  ).length;
+  const moveCount = (plan.actions || []).filter(
+    (a) => a.op === 'move_bookmark' || a.op === 'move_folder',
+  ).length;
+  const editCount = (plan.actions || []).filter(
+    (a) => a.op === 'rename_bookmark' || a.op === 'rename_folder',
+  ).length;
+  const createCount = (plan.actions || []).filter(
+    (a) => a.op === 'create_folder' || a.op === 'create_bookmark',
+  ).length;
+  const totalOps = (plan.actions || []).length;
+  if (title) {
+    const parts: string[] = [];
+    if (delCount) parts.push(delCount + ' deletes');
+    if (moveCount) parts.push(moveCount + ' moves');
+    if (editCount) parts.push(editCount + ' edits');
+    if (createCount) parts.push(createCount + ' creates');
+    title.textContent = totalOps
+      ? 'Cleanup preview — ' + parts.join(', ') + ' (' + totalOps + ' ops)'
+      : 'Cleanup preview — review before applying';
+  }
+  if (proj && lastAudit) {
+    const p = projectHealthAfterCleanup(lastAudit, auditSelectedKinds);
+    proj.textContent =
+      'Projected health after cleanup: ' +
+      p.score +
+      '/100 (' +
+      p.grade +
+      ')' +
+      (p.delta ? ' (+' + p.delta + ')' : '');
+  }
+  if (bulk) {
+    bulk.textContent =
+      totalOps > 20 ? 'Bulk operation — apply will run each step with per-op error handling.' : '';
+  }
+  if (!plan.actions || plan.actions.length === 0) {
+    if (applyBtn) applyBtn.disabled = true;
+    card.hidden = false;
+    const hasManual = auditSelectedKinds.size > 0;
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = hasManual
+      ? 'Selected findings need manual review — no safe batch deletes. Try "Ask AI" for nuanced plan.'
+      : 'No safe actions — choose checkboxes above and regenerate, or ask AI.';
+    list.appendChild(empty);
+    updateAuditSticky();
+    return;
+  }
+  plan.actions.forEach((op) => {
+    const li = document.createElement('li');
+    li.className =
+      'chat-action' + (op.op === 'delete_bookmark' || op.op === 'delete_folder' ? ' danger' : '');
+    const kind =
+      op.op === 'create_folder'
+        ? 'Create folder'
+        : op.op === 'rename_folder'
+          ? 'Rename folder'
+          : op.op === 'move_folder'
+            ? 'Move folder'
+            : op.op === 'move_bookmark'
+              ? 'Move bookmark'
+              : op.op === 'rename_bookmark'
+                ? 'Edit bookmark'
+                : op.op === 'create_bookmark'
+                  ? 'Create bookmark'
+                  : op.op === 'delete_bookmark' || op.op === 'delete_folder'
+                    ? 'Delete'
+                    : 'Action';
+    const tag = document.createElement('span');
+    tag.className = 'op-tag';
+    tag.textContent = kind;
+    const txt = document.createElement('span');
+    txt.className = 'op-text';
+    // Reuse describeChatOp when possible; fallback to JSON for unknown ids.
+    try {
+      txt.textContent = describeChatOp(op);
+    } catch {
+      txt.textContent = JSON.stringify(op).slice(0, 180);
+    }
+    li.appendChild(tag);
+    li.appendChild(txt);
+    list.appendChild(li);
+  });
+  card.hidden = false;
+  if (applyBtn) applyBtn.disabled = false;
+  updateAuditSticky();
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+// Rebuild a local cleanup preview from the current checkbox selection.
+function refreshLocalCleanupPreview(): void {
+  if (!lastAudit) return;
+  const allChecked = (lastAudit.findings || []).filter((f) => auditSelectedKinds.has(f.kind));
+  const selected = allChecked.filter((f) => f.sampleOps && f.sampleOps.length);
+  const hasManualChecked = allChecked.some((f) => !f.sampleOps || f.sampleOps.length === 0);
+  if (allChecked.length === 0) {
+    hideAuditCleanupPlan();
+    return;
+  }
+  // Include tracking/broken etc. already in audit.sampleOps; dedupe.
+  const seen = new Set<string>();
+  const ops: ChatOp[] = [];
+  selected.forEach((f) => {
+    (f.sampleOps || []).forEach((op) => {
+      const sig = JSON.stringify(op);
+      if (!seen.has(sig)) {
+        seen.add(sig);
+        ops.push(op);
+      }
+    });
+  });
+  if (ops.length === 0) {
+    // Only manual finds checked — show empty preview with AI hint instead of hiding.
+    const plan: BookmarkChatPlan = {
+      answer: hasManualChecked
+        ? 'Selected findings need manual review (stale, untitled, etc.). No safe batch deletes — ask AI for a plan or review manually above.'
+        : 'No safe actions for the selected findings.',
+      actions: [],
+      note: 'Local — manual findings require human decision.',
+      source: 'fallback',
+    };
+    showAuditCleanupPlan(plan);
+    return;
+  }
+  const kinds = selected.map((f) => f.title).join(', ');
+  const plan: BookmarkChatPlan = {
+    answer:
+      'Local cleanup: ' +
+      ops.length +
+      ' action' +
+      (ops.length === 1 ? '' : 's') +
+      ' for ' +
+      kinds +
+      '. Apply reviews each step; undo via toast restore.',
+    actions: ops,
+    note: 'Local — tick findings above to include them.',
+    source: 'fallback',
+  };
+  showAuditCleanupPlan(plan);
+}
+
+// Label for the active audit bucket as shown in the hint row.
+function auditBucketLabel(b: 'all' | 'account' | 'device'): string {
+  if (b === 'all') return 'All — both buckets';
+  if (b === 'account') return 'Account (synced)';
+  return 'Device (local)';
+}
+
+// Sync audit bucket segmented control and hint.
+function syncAuditBucketUI(): void {
+  const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('#auditSection .seg-btn'));
+  btns.forEach((b) => {
+    const active = b.dataset.bucket === auditBucket;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  const hint = $('auditBucketHint') as HTMLElement | null;
+  if (hint) hint.textContent = auditBucketLabel(auditBucket);
+}
+
+// Change audit bucket; auto re-runs when an audit already exists.
+function setAuditBucket(next: 'all' | 'account' | 'device'): void {
+  if (auditBucket === next) return;
+  auditBucket = next;
+  syncAuditBucketUI();
+  if (hasAuditedOnce) {
+    // Scope subsequent audit + cleanup to the newly picked bucket without clearing selection.
+    handleRunAudit();
+  } else {
+    hideAuditCleanupPlan();
+  }
+}
+
+// Label for the active chat bucket as shown in the hint row.
+// Chat stays in its selected bucket until the user switches; history is kept.
+function chatBucketLabel(b: 'all' | 'account' | 'device'): string {
+  if (b === 'all') return 'All — both buckets';
+  if (b === 'account') return 'Account (synced)';
+  return 'Device (local)';
+}
+
+// Sync chat bucket segmented control and hint.
+function syncChatBucketUI(): void {
+  const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('#chatSection .seg-btn'));
+  btns.forEach((b) => {
+    const active = b.dataset.chatBucket === chatBucket;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  const hint = $('chatBucketHint') as HTMLElement | null;
+  if (hint) hint.textContent = chatBucketLabel(chatBucket);
+  const chatHint = $('chatHint') as HTMLElement | null;
+  if (chatHint && lastTree) {
+    const snap = buildChatSnapshot();
+    chatHint.textContent =
+      snap.folders.length +
+      ' folders · ' +
+      snap.bookmarks.length +
+      ' bookmarks ' +
+      '(' +
+      chatBucketLabel(chatBucket) +
+      ')';
+  }
+}
+
+// Change chat bucket; updates next chat snapshot and shows empty hint if that bucket is empty.
+function setChatBucket(next: 'all' | 'account' | 'device'): void {
+  if (chatBucket === next) return;
+  chatBucket = next;
+  syncChatBucketUI();
+  // Refresh hint immediately so counts reflect new bucket.
+  const snap = buildChatSnapshot();
+  const chatHint = $('chatHint') as HTMLElement | null;
+  if (chatHint)
+    chatHint.textContent =
+      snap.folders.length +
+      ' folders · ' +
+      snap.bookmarks.length +
+      ' bookmarks (' +
+      chatBucketLabel(chatBucket) +
+      ')';
+  if (snap.bookmarks.length === 0 && chatBucket !== 'all') {
+    const hint = $('chatBucketHint') as HTMLElement | null;
+    if (hint)
+      hint.textContent =
+        chatBucket === 'account'
+          ? 'Account (synced) — no bookmarks in this bucket'
+          : 'Device (local) — no bookmarks in this bucket';
+  }
+}
+
+// Run the deterministic audit on the current tree (client-side, instant).
+function runAuditFromTree(tree: ChromeBookmarkNode[]): void {
+  if (!tree || tree.length === 0) {
+    const err = $('auditError') as HTMLElement | null;
+    if (err)
+      err.textContent =
+        'No bookmark tree loaded — reload the extension and grant bookmarks permission.';
+    setAuditBusy(false);
+    return;
+  }
+  const err = $('auditError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  setAuditBusy(true);
+  try {
+    const scoped = filterTreeByBucket(tree, auditBucket);
+    const audit = analyzeTree(scoped, Date.now(), auditBucket);
+    // Surface an explicit empty-bucket message when the device side is genuinely empty.
+    if (audit.totals.bookmarks === 0 && auditBucket !== 'all') {
+      const hint = $('auditStatus') as HTMLElement | null;
+      if (hint)
+        hint.textContent =
+          auditBucket === 'account'
+            ? 'No bookmarks in this bucket.'
+            : 'No bookmarks on this device bucket.';
+    }
+    renderAudit(audit);
+  } catch (e) {
+    if (err) err.textContent = 'Analysis failed: ' + (e as Error).message;
+    setAuditBusy(false);
+  }
+}
+
+// Run audit — prefers background for freshness, falls back to local tree, scoped to bucket.
+function handleRunAudit(): void {
+  const err = $('auditError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  setAuditBusy(true);
+  hideAuditCleanupPlan();
+  // Try background first so the audit sees the freshest chrome.bookmarks tree.
+  send({ type: 'RUN_AUDIT', bucket: auditBucket })
+    .then((r: PanelResponse) => {
+      if (r.ok && r.audit) {
+        renderAudit(r.audit as BookmarkAudit);
+        return;
+      }
+      if (r.error === 'unknown message') {
+        // Stale background — audit the already-loaded tree directly.
+        if (!lastTree || lastTree.length === 0) {
+          directGetTree()
+            .then((t) => {
+              applyTree(t);
+              runAuditFromTree(t);
+            })
+            .catch(() => {
+              const e2 = $('auditError') as HTMLElement | null;
+              if (e2) e2.textContent = 'Could not load tree for analysis.';
+              setAuditBusy(false);
+            });
+        } else {
+          runAuditFromTree(lastTree);
+        }
+        return;
+      }
+      if (err) err.textContent = r.error || 'Audit failed.';
+      setAuditBusy(false);
+    })
+    .catch(() => {
+      if (lastTree && lastTree.length) {
+        runAuditFromTree(lastTree);
+      } else {
+        directGetTree()
+          .then((t) => {
+            applyTree(t);
+            runAuditFromTree(t);
+          })
+          .catch(() => {
+            if (err) err.textContent = 'Failed to load tree.';
+            setAuditBusy(false);
+          });
+      }
+    });
+}
+
+// Ask Muse (background) for an AI cleanup plan; falls back to rule plan when offline.
+function handleAICleanup(): void {
+  const err = $('auditError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  setAuditBusy(true);
+  hideAuditCleanupPlan();
+  const doFallback = (): void => {
+    if (!lastAudit) {
+      // No audit yet — run one first, then plan.
+      handleRunAudit();
+      setTimeout(() => {
+        if (lastAudit) {
+          const plan = planCleanupFallback(lastAudit);
+          if (plan) showAuditCleanupPlan(plan);
+        }
+        setAuditBusy(false);
+      }, 400);
+      return;
+    }
+    const plan = planCleanupFallback(lastAudit);
+    showAuditCleanupPlan(plan);
+    const note = $('auditAiNote') as HTMLElement | null;
+    if (note) {
+      note.hidden = false;
+      note.textContent =
+        'Offline / not configured — showing rule-based suggestions. Configure Muse key in Settings for AI planning.';
+    }
+    setAuditBusy(false);
+  };
+  send({ type: 'AI_CLEANUP_PREVIEW', bucket: auditBucket })
+    .then((r: PanelResponse) => {
+      if (r.ok && r.chatPlan) {
+        const plan = r.chatPlan as BookmarkChatPlan;
+        showAuditCleanupPlan(plan);
+        const note = $('auditAiNote') as HTMLElement | null;
+        if (note) {
+          note.hidden = false;
+          note.textContent = plan.answer || 'AI plan ready.';
+        }
+        setAuditBusy(false);
+        return;
+      }
+      if (r.error === 'unknown message') {
+        // Stale background — use local rule plan.
+        if (lastAudit) {
+          const plan = buildRuleCleanupPlan(lastAudit);
+          showAuditCleanupPlan(plan);
+          const note = $('auditAiNote') as HTMLElement | null;
+          if (note) {
+            note.hidden = false;
+            note.textContent =
+              'Background is older — showing local rule-based plan. Reload the extension to enable AI cleanup.';
+          }
+          setAuditBusy(false);
+        } else {
+          doFallback();
+        }
+        return;
+      }
+      if (err) err.textContent = r.error || 'AI cleanup failed.';
+      setAuditBusy(false);
+    })
+    .catch(() => {
+      doFallback();
+    });
+}
+
+// Apply the previewed audit cleanup plan, then refresh Browse + Audit.
+function applyAuditCleanupPlan(): void {
+  if (!pendingAuditPlan) return;
+  const plan = pendingAuditPlan;
+  const err = $('auditApplyError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  const doApply = (
+    result: { applied: number; errors?: string[] } | null,
+    errorMsg: string | null,
+  ): void => {
+    if (errorMsg) {
+      if (err) err.textContent = errorMsg;
+      return;
+    }
+    const applied = result ? result.applied : 0;
+    const errs = result && result.errors ? result.errors : [];
+    showToast(
+      'Cleanup applied ' +
+        applied +
+        ' change(s).' +
+        (errs.length ? ' Errors: ' + errs.join('; ') : ''),
+      () => {
+        refreshTree();
+        refreshCategories();
+        handleRunAudit();
+      },
+    );
+    hideAuditCleanupPlan();
+    refreshTree();
+    refreshCategories();
+    // Re-audit after a tick so counts reflect applied deletes.
+    setTimeout(() => handleRunAudit(), 350);
   };
   send({ type: 'APPLY_CHAT_PLAN', plan: plan })
     .then((r: PanelResponse) => {
@@ -2017,8 +3168,10 @@ function bind(): void {
       renderBookmarkTree();
       search.focus();
     });
-  // Segmented bucket control (replaces dropdown).
-  const segBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.seg-btn'));
+  // Segmented bucket control (replaces dropdown) — browse scope only.
+  const segBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#browseSection .seg-btn'),
+  );
   const setBucket = (filter: 'all' | 'account' | 'device'): void => {
     bucketFilter = filter;
     segBtns.forEach((b: HTMLButtonElement) => {
@@ -2040,6 +3193,26 @@ function bind(): void {
   segBtns.forEach((b: HTMLButtonElement) =>
     b.addEventListener('click', () => setBucket(b.dataset.filter as 'all' | 'account' | 'device')),
   );
+  // Audit bucket segmented control — scopes analysis to all/account/device.
+  const auditSegBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#auditSection .seg-btn'),
+  );
+  auditSegBtns.forEach((b) =>
+    b.addEventListener('click', () =>
+      setAuditBucket(b.dataset.bucket as 'all' | 'account' | 'device'),
+    ),
+  );
+  syncAuditBucketUI();
+  // Chat bucket segmented control — scopes chat snapshot to all/account/device.
+  const chatSegBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#chatSection .seg-btn'),
+  );
+  chatSegBtns.forEach((b) =>
+    b.addEventListener('click', () =>
+      setChatBucket(b.dataset.chatBucket as 'all' | 'account' | 'device'),
+    ),
+  );
+  syncChatBucketUI();
   // Tree keyboard navigation.
   const treeEl = $('bookmarkTree') as HTMLElement | null;
   if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
@@ -2125,6 +3298,123 @@ function bind(): void {
       chatHistory.push({ role: 'assistant', content: 'Discarded the proposed changes.' });
       hideChatPending();
     });
+
+  // --- Analyze & Cleanup bindings ---
+  const runAuditBtn = $('runAuditBtn') as HTMLButtonElement | null;
+  const aiCleanupBtn = $('aiCleanupBtn') as HTMLButtonElement | null;
+  const auditApplyBtn = $('auditApplyBtn') as HTMLButtonElement | null;
+  const auditDiscardBtn = $('auditDiscardBtn') as HTMLButtonElement | null;
+  if (runAuditBtn) runAuditBtn.addEventListener('click', handleRunAudit);
+  if (aiCleanupBtn) aiCleanupBtn.addEventListener('click', handleAICleanup);
+  if (auditApplyBtn) auditApplyBtn.addEventListener('click', applyAuditCleanupPlan);
+  if (auditDiscardBtn)
+    auditDiscardBtn.addEventListener('click', () => {
+      hideAuditCleanupPlan();
+      const note = $('auditAiNote') as HTMLElement | null;
+      if (note) note.hidden = true;
+    });
+  // Health explainer toggle.
+  const healthInfo = $('healthInfoBtn') as HTMLButtonElement | null;
+  const breakdown = $('healthBreakdown') as HTMLDetailsElement | null;
+  if (healthInfo && breakdown) {
+    healthInfo.addEventListener('click', () => {
+      const isOpen = breakdown.open;
+      breakdown.open = !isOpen;
+      healthInfo.setAttribute('aria-expanded', String(!isOpen));
+    });
+  }
+  // Findings filter + legend actions.
+  const findingsSearch = $('auditFindingsSearch') as HTMLInputElement | null;
+  const clearFindings = $('clearAuditFindingsSearch') as HTMLButtonElement | null;
+  if (findingsSearch) {
+    findingsSearch.addEventListener('input', () => {
+      auditFindingsFilter = (findingsSearch.value || '').trim();
+      if (clearFindings) clearFindings.hidden = !auditFindingsFilter;
+      if (lastAudit) renderFindings(lastAudit);
+    });
+    findingsSearch.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        findingsSearch.value = '';
+        auditFindingsFilter = '';
+        if (clearFindings) clearFindings.hidden = true;
+        if (lastAudit) renderFindings(lastAudit);
+      }
+    });
+  }
+  if (clearFindings) {
+    clearFindings.addEventListener('click', () => {
+      if (!findingsSearch) return;
+      findingsSearch.value = '';
+      auditFindingsFilter = '';
+      clearFindings.hidden = true;
+      if (lastAudit) renderFindings(lastAudit);
+      findingsSearch.focus();
+    });
+  }
+  const expandAll = $('auditExpandAll') as HTMLButtonElement | null;
+  const collapseAll = $('auditCollapseAll') as HTMLButtonElement | null;
+  const selectAll = $('auditSelectAllBtn') as HTMLButtonElement | null;
+  if (expandAll)
+    expandAll.addEventListener('click', () => {
+      auditCollapsed.clear();
+      if (lastAudit) renderFindings(lastAudit);
+    });
+  if (collapseAll)
+    collapseAll.addEventListener('click', () => {
+      (lastAudit?.findings || []).forEach((f) => auditCollapsed.add(f.kind));
+      if (lastAudit) renderFindings(lastAudit);
+    });
+  if (selectAll)
+    selectAll.addEventListener('click', () => {
+      if (!lastAudit) return;
+      (lastAudit.findings || []).forEach((f) => {
+        if (f.sampleOps && f.sampleOps.length) auditSelectedKinds.add(f.kind);
+      });
+      refreshLocalCleanupPreview();
+      renderFindings(lastAudit);
+    });
+  // Sticky bar actions.
+  const stickyGen = $('auditStickyGenerate') as HTMLButtonElement | null;
+  const stickyJump = $('auditStickyJump') as HTMLButtonElement | null;
+  if (stickyGen)
+    stickyGen.addEventListener('click', () => {
+      refreshLocalCleanupPreview();
+      const card = $('auditCleanupCard') as HTMLElement | null;
+      if (card && !card.hidden) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  if (stickyJump)
+    stickyJump.addEventListener('click', () => {
+      const card = $('auditCleanupCard') as HTMLElement | null;
+      if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  // Segmented arrow-key navigation (a11y) for audit buckets.
+  auditSegBtns.forEach((b, idx) => {
+    b.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      const next = auditSegBtns[(idx + dir + auditSegBtns.length) % auditSegBtns.length];
+      if (next) {
+        next.focus();
+        (next as HTMLElement).click();
+      }
+    });
+  });
+  // Seed audit history for sparkline on first load.
+  try {
+    chrome.storage.local
+      .get(AUDIT_HISTORY_KEY)
+      .then((r) => {
+        const h = Array.isArray(r[AUDIT_HISTORY_KEY]) ? r[AUDIT_HISTORY_KEY] : [];
+        auditHistoryCache = h.slice(-10);
+        renderSparkline();
+      })
+      .catch(() => {
+        // ignore missing history
+      });
+  } catch {
+    // ignore storage read failures
+  }
 
   // Toast close.
   const toastClose = $('toastCloseBtn') as HTMLButtonElement | null;

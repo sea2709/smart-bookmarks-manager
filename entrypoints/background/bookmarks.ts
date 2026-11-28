@@ -1,4 +1,6 @@
 // Background bookmark helpers: chrome.bookmarks wrappers for folders, tree, and CRUD.
+import { buildDuplicateInfo } from '../../lib/analysis';
+
 export function listCategories(): Promise<Category[]> {
   return new Promise<Category[]>((resolve, reject) => {
     // chrome.bookmarks.getTree fetches the full tree; we only need top-level folders.
@@ -231,12 +233,15 @@ export function updateBookmarkNode(
 }
 
 // Snapshot the tree into the compact lists the chat model needs; keeps all Chrome fields on bookmarks.
+// Also computes authoritative duplicate groups on the full tree via normalizeUrl before truncation.
 export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
   folders: { id: string; title: string; path: string }[];
   bookmarks: BookmarkSummary[];
+  duplicateInfo: DuplicateInfo;
 } {
   const folders: { id: string; title: string; path: string }[] = [];
   const bookmarks: BookmarkSummary[] = [];
+  const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
     if (n.type === 'folder') return true;
     if (n.type === 'bookmark') return false;
@@ -248,7 +253,7 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
       folders.push({ id: node.id, title: node.title, path: next });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (n_type_isBookmark(node)) {
-      bookmarks.push({
+      const bm: BookmarkSummary = {
         id: node.id,
         title: node.title,
         url: node.url,
@@ -260,7 +265,9 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
         folderType: node.folderType,
         syncing: node.syncing,
         unmodifiable: node.unmodifiable,
-      });
+      };
+      bookmarks.push(bm);
+      bookmarksWithPath.push({ ...bm, folderPath: path || '(root)' });
     } else {
       (node.children || []).forEach((c) => walk(c, path));
     }
@@ -268,5 +275,7 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
   // Bookmark check used by walk(); separated so closures stay simple.
   const n_type_isBookmark = (n: ChromeBookmarkNode): boolean => !isFolder(n) && Boolean(n.url);
   (tree || []).forEach((n) => walk(n, ''));
-  return { folders, bookmarks: bookmarks.slice(0, 300) };
+  // chrome.bookmarks read above gives full list; duplicate detection uses full before slice.
+  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders);
+  return { folders, bookmarks: bookmarks.slice(0, 300), duplicateInfo };
 }

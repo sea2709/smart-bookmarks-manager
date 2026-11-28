@@ -1,7 +1,7 @@
 /* MV3 service worker: capture, dedupe, auto-move, verify plumbing. */
-import { captureActiveTab } from './background/capture';
-import { onMessage } from './background/messages';
-import { ensureDefaults, notifyPanel } from './background/storage';
+import { captureActiveTab } from './capture';
+import { onMessage } from './messages';
+import { ensureDefaults, notifyPanel } from './storage';
 
 // Register listeners inside defineBackground so WXT can import this file at build time.
 // Forward panel messages to the router above.

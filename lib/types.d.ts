@@ -7,6 +7,7 @@ interface StorageKeys {
   readonly classifierPrompt: 'classifierPrompt';
   readonly pending: 'pendingVerification';
   readonly fallbackFolder: 'fallbackFolder';
+  readonly auditHistory: 'auditHistory';
 }
 
 /* One-level bookmark category as the classifier sees it (folder id + name). */
@@ -183,6 +184,7 @@ interface StoredSettings {
   classifierPrompt?: string;
   fallbackFolder?: string;
   pendingVerification?: PendingVerification | null;
+  auditHistory?: AuditHistoryEntry[];
 }
 
 /* Folder entry in the flattened hierarchy list used for Move-to dropdowns. */
@@ -191,6 +193,100 @@ interface FolderOption {
   title: string;
   depth: number;
   path: string;
+}
+
+/* Audit / cleanup analysis types — deterministic health scan plus AI cleanup planning. */
+interface AuditTotals {
+  bookmarks: number;
+  folders: number;
+  emptyFolders: number;
+  duplicateGroups: number;
+  duplicateBookmarks: number;
+  orphanBookmarks: number;
+  avgPerFolder: number;
+  maxDepth: number;
+  oldestAdded: number | null;
+  newestAdded: number | null;
+}
+type AuditFindingKind =
+  | 'duplicates'
+  | 'empty_folders'
+  | 'orphans'
+  | 'duplicate_folders'
+  | 'stale'
+  | 'untitled'
+  | 'broken'
+  | 'tracking'
+  | 'long_titles'
+  | 'deep'
+  | 'domains';
+interface AuditItem {
+  id: string;
+  title: string;
+  url?: string;
+  path?: string;
+  extra?: string;
+}
+interface AuditFinding {
+  id: string;
+  kind: AuditFindingKind;
+  title: string;
+  description: string;
+  severity: 'high' | 'medium' | 'low';
+  count: number;
+  items: AuditItem[];
+  sampleOps: ChatOp[];
+}
+interface DomainStat {
+  domain: string;
+  count: number;
+  pct: number;
+}
+interface AuditSuggestionStep {
+  id: string;
+  title: string;
+  description: string;
+  severity: 'high' | 'medium' | 'low';
+}
+type AuditBucket = 'all' | 'account' | 'device';
+interface AuditHealthBreakdown {
+  label: string;
+  deduction: number;
+}
+interface AuditHistoryEntry {
+  scannedAt: number;
+  healthScore: number;
+  grade: string;
+  bucket: AuditBucket;
+  bookmarks: number;
+  folders: number;
+}
+interface BookmarkAudit {
+  scannedAt: number;
+  totals: AuditTotals;
+  healthScore: number;
+  grade: 'Excellent' | 'Good' | 'Fair' | 'Needs work';
+  findings: AuditFinding[];
+  domains: DomainStat[];
+  suggestions: AuditSuggestionStep[];
+  summary: string;
+  bucket?: AuditBucket;
+  breakdown?: AuditHealthBreakdown[];
+  hasTwoBuckets?: boolean;
+}
+interface CleanupPlanInput {
+  audit: BookmarkAudit;
+  folders: { id: string; title: string; path: string }[];
+  bookmarks: BookmarkSummary[];
+  userNote?: string;
+}
+interface AuditFolderInfo {
+  id: string;
+  title: string;
+  path: string;
+  depth: number;
+  childCount: number;
+  bookmarkCount: number;
 }
 
 /* Panel -> background requests; discriminated on `type` in the message router. */
@@ -217,8 +313,11 @@ type PanelRequest =
       history: BookmarkChatTurn[];
       userMessage: string;
       queryHint?: string;
+      bucket?: AuditBucket;
     }
-  | { type: 'APPLY_CHAT_PLAN'; plan: BookmarkChatPlan };
+  | { type: 'APPLY_CHAT_PLAN'; plan: BookmarkChatPlan }
+  | { type: 'AI_CLEANUP_PREVIEW'; userNote?: string; bucket?: AuditBucket }
+  | { type: 'RUN_AUDIT'; bucket?: AuditBucket };
 
 /* Background -> panel notification after capture/verify changes pending state. */
 interface BackgroundNotification {
@@ -237,6 +336,7 @@ interface PanelResponse {
   result?: { applied: number; errors?: string[] };
   tree?: ChromeBookmarkNode[];
   folderOptions?: FolderOption[];
+  audit?: BookmarkAudit;
 }
 
 /* Muse Ember client construction options; missing fields mean fallback, not crash. */
@@ -244,6 +344,29 @@ interface MuseClientOptions {
   apiKey?: string;
   baseUrl?: string;
   model?: string;
+}
+
+/* One copy inside a duplicate group; resolved folder path for display. */
+interface DuplicateCopy {
+  id: string;
+  title: string;
+  url: string;
+  parentId?: string;
+  folderPath?: string;
+  dateAdded?: number;
+}
+
+/* One normalized-URL group with >1 bookmarks; newest copy first. */
+interface DuplicateGroup {
+  normalizedUrl: string;
+  copies: DuplicateCopy[];
+}
+
+/* Precomputed duplicate stats computed on full tree via normalizeUrl; authoritative for chat. */
+interface DuplicateInfo {
+  totalGroups: number;
+  totalExtra: number;
+  groups: DuplicateGroup[];
 }
 
 /* Organize planning input: prompt plus current folders and a bookmark sample. */
@@ -259,6 +382,8 @@ interface PlanChatInput {
   userMessage: string;
   folders: { id: string; title: string; path: string }[];
   bookmarks: BookmarkSummary[];
+  duplicateInfo?: DuplicateInfo;
+  bucket?: AuditBucket;
 }
 
 /* Public Muse client surface used by the background service worker. */
@@ -267,5 +392,6 @@ interface MuseClientInstance {
   classify(input: ClassifyInput, classifierPrompt: string): Promise<ClassifyResult>;
   planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan>;
   planChat(input: PlanChatInput): Promise<BookmarkChatPlan>;
+  planCleanup(input: CleanupPlanInput): Promise<BookmarkChatPlan>;
   testConnection(): Promise<{ ok: true }>;
 }
