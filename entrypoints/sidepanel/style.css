@@ -171,6 +171,16 @@ details[open] > .section-header .section-caret {
 .toolbar-btn:hover {
   background: #e8f0fe;
 }
+/* Browse quick actions: icon + label in one row so capture/settings stay scannable. */
+.browse-actions {
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.browse-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .hint-inline {
   margin-left: auto;
   font-size: 11px;

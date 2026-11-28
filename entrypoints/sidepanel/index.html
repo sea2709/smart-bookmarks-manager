@@ -1,4 +1,4 @@
-<!-- Side-panel page: two collapsible sections — hierarchy browser (1) and organize/capture (2). -->
+<!-- Side-panel page: two collapsible sections — browse hierarchy (1) and organize prompt (2). -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -90,13 +90,24 @@
             aria-multiselectable="false"
           ></div>
           <p id="treeError" class="error" role="alert"></p>
+          <!-- Quick actions: capture + settings live in Browse so this section is the single home for bookmark workflows. -->
+          <div class="toolbar browse-actions">
+            <button id="captureBtn" type="button">📸 Capture active tab</button>
+            <button id="openSettingsBtn" type="button">⚙️ Settings</button>
+            <span
+              class="muted hint-inline"
+              title="Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then asks for verification in Organize."
+              >Ctrl/Cmd+Shift+S</span
+            >
+          </div>
+          <p id="captureError" class="error" role="alert"></p>
         </div>
       </details>
 
-      <!-- Section 2: Smart Organize & Capture — prompt, verify, capture, settings (existing work). -->
+      <!-- Section 2: Smart Organize — prompt + verify (capture/settings moved to Browse). -->
       <details class="section" id="organizeSection" open>
         <summary class="section-header">
-          <span class="section-title">✨ Organize &amp; Capture</span>
+          <span class="section-title">✨ Organize</span>
           <span class="section-hint" id="organizeHint"></span>
           <span class="section-caret" aria-hidden="true">▾</span>
         </summary>
@@ -135,27 +146,6 @@
             <p id="organizeError" class="error" role="alert"></p>
             <h3>Categories (one level)</h3>
             <ul id="categories" class="cats"></ul>
-          </section>
-
-          <!-- Capture card: manual trigger for the same flow the shortcut runs. -->
-          <section class="card">
-            <h2>Capture</h2>
-            <p class="muted">
-              Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then
-              asks for verification here.
-            </p>
-            <button id="captureBtn" type="button">Capture active tab now</button>
-            <p id="captureError" class="error" role="alert"></p>
-          </section>
-
-          <!-- Settings link: opens the Options page where Muse key/prompt are edited. -->
-          <section class="card">
-            <div class="row" style="margin-top: 0; justify-content: space-between">
-              <span class="muted"
-                >Settings (API key, model, classifier prompt) live in Options.</span
-              >
-              <button id="openSettingsBtn" type="button">Open Settings</button>
-            </div>
           </section>
         </div>
       </details>
