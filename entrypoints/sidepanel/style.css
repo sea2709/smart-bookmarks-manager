@@ -1742,6 +1742,72 @@ dialog::backdrop {
 .empty-row .empty-check:disabled {
   cursor: not-allowed;
 }
+/* Per-section bulk deletes inside each finding card — immediate, no global preview. */
+.empty-delete-selected,
+.finding-bulk-btn {
+  margin-left: auto;
+}
+.finding-bulk-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: 6px 0 2px;
+}
+.finding-items-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid #eef1f4;
+  border-radius: 8px;
+  background: #fafbfc;
+  padding: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+.finding-item-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.finding-item-row:hover {
+  background: #eef2f7;
+}
+.finding-item-row.is-excluded {
+  opacity: 0.55;
+}
+.finding-item-row.is-excluded .finding-item-label {
+  text-decoration: line-through;
+}
+.finding-item-row.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.finding-item-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #202124;
+}
+.btn-danger {
+  background: #b3261e;
+  border-color: #b3261e;
+  color: #fff;
+}
+.btn-danger:hover {
+  background: #c51a1a;
+}
+.btn-danger:disabled {
+  opacity: 0.55;
+  cursor: default;
+  background: #dadce0;
+  border-color: #dadce0;
+  color: #5f6368;
+}
 /* Locate flash in Browse tree after jumping from Analyze. */
 .is-locate-highlight {
   outline: 2px solid #1a73e8 !important;

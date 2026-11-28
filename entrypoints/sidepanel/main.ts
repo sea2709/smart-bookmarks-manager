@@ -85,6 +85,18 @@ const AUDIT_HISTORY_KEY = 'auditHistory';
 const emptyFolderExcluded = new Set<string>();
 let emptyFolderExpanded = false;
 const EMPTY_PREVIEW_N = 8;
+// Generic per-item exclusions for other findings that support per-item checkboxes (duplicates, broken, tracking).
+// Empty folders reuses emptyFolderExcluded for backward compat via helper.
+const auditItemExcluded = new Map<string, Set<string>>();
+// Get the mutable exclusion set for a finding kind, creating it on first use.
+function excludedFor(kind: string): Set<string> {
+  if (!auditItemExcluded.has(kind)) {
+    // Empty folders shares the legacy set so existing selection logic stays in sync.
+    if (kind === 'empty_folders') auditItemExcluded.set(kind, emptyFolderExcluded);
+    else auditItemExcluded.set(kind, new Set<string>());
+  }
+  return auditItemExcluded.get(kind) as Set<string>;
+}
 
 /* ---------- Direct chrome.bookmarks fallback (avoids "unknown message" when background is stale) ---------- */
 
@@ -2489,6 +2501,353 @@ function pruneEmptyExcluded(f: AuditFinding): void {
   });
 }
 
+// Prune generic per-item exclusions for non-empty findings when audit changes.
+function pruneGenericExcluded(f: AuditFinding): void {
+  if (f.kind === 'empty_folders') return;
+  const valid = new Set((f.items || []).map((it) => it.id));
+  const set = excludedFor(f.kind);
+  Array.from(set).forEach((id) => {
+    if (!valid.has(id)) set.delete(id);
+  });
+}
+
+// Human label for a per-section bulk button; delete vs clean.
+function bulkActionLabelFor(f: AuditFinding, n: number): string {
+  const verb =
+    f.kind === 'tracking'
+      ? 'Clean URLs'
+      : f.kind === 'duplicate_folders'
+        ? f.count > 1
+          ? 'Merge duplicates'
+          : 'Merge folder'
+        : f.kind === 'duplicates'
+          ? 'Delete duplicates'
+          : f.kind === 'empty_folders'
+            ? 'Delete selected folders'
+            : f.kind === 'broken'
+              ? 'Delete broken'
+              : 'Apply cleanup';
+  return verb + ' (' + n + ')';
+}
+
+// Apply one finding's plan directly without the global preview card.
+// Shows toast, refreshes tree + audit. Caller supplies the already-filtered plan.
+function applyFindingDirect(
+  finding: AuditFinding,
+  plan: BookmarkChatPlan,
+  trigger?: HTMLButtonElement | null,
+): void {
+  if (!plan.actions || plan.actions.length === 0) return;
+  const prevText = trigger ? trigger.textContent : null;
+  if (trigger) {
+    trigger.disabled = true;
+    trigger.textContent = 'Working…';
+  }
+  const errEl = $('auditError') as HTMLElement | null;
+  if (errEl) errEl.textContent = '';
+  const done = (
+    result: { applied: number; errors?: string[] } | null,
+    errorMsg: string | null,
+  ): void => {
+    if (trigger && prevText != null) {
+      trigger.disabled = false;
+      // restore label via re-render; reset text after tick
+      setTimeout(() => {
+        if (trigger.isConnected) trigger.textContent = prevText;
+      }, 10);
+    }
+    if (errorMsg) {
+      if (errEl) errEl.textContent = errorMsg;
+      return;
+    }
+    const applied = result ? result.applied : 0;
+    const errs = result && result.errors ? result.errors : [];
+    showToast(
+      finding.title +
+        ' — applied ' +
+        applied +
+        ' change(s).' +
+        (errs.length ? ' Errors: ' + errs.join('; ') : ''),
+      () => {
+        refreshTree();
+        refreshCategories();
+        handleRunAudit();
+      },
+    );
+    // After per-section delete, drop this kind from global selection so preview doesn't re-delete stale ids.
+    if (finding.kind === 'empty_folders') {
+      // already handled via exclusions; clear them for deleted ids
+      (plan.actions as ChatOp[]).forEach((op) => {
+        if (op.op === 'delete_folder') emptyFolderExcluded.delete(op.folderId);
+      });
+    } else {
+      const set = excludedFor(finding.kind);
+      (plan.actions as ChatOp[]).forEach((op) => {
+        if (op.op === 'delete_bookmark') set.delete(op.bookmarkId);
+        if (op.op === 'rename_bookmark') set.delete(op.bookmarkId);
+      });
+    }
+    refreshTree();
+    refreshCategories();
+    setTimeout(() => handleRunAudit(), 300);
+  };
+  send({ type: 'APPLY_CHAT_PLAN', plan })
+    .then((r: PanelResponse) => {
+      if (!r.ok) {
+        if (r.error === 'unknown message') {
+          applyChatPlanDirect(plan)
+            .then((res) => done({ applied: res.applied, errors: res.errors }, null))
+            .catch((e: Error) => done(null, e.message));
+          return;
+        }
+        done(null, r.error || 'apply failed');
+        return;
+      }
+      done(r.result || { applied: plan.actions.length }, null);
+    })
+    .catch(() => {
+      applyChatPlanDirect(plan)
+        .then((res) => done({ applied: res.applied, errors: res.errors }, null))
+        .catch((e: Error) => done(null, e.message));
+    });
+}
+
+// Append per-section bulk controls for a generic deletable/cleanable finding.
+// Supports per-item checkboxes when 1:1 (duplicates/broken/tracking), bulk merge without per-item for duplicate folders.
+function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding): void {
+  const kind = finding.kind;
+  pruneGenericExcluded(finding);
+  const safeOps = finding.sampleOps || [];
+  if (!safeOps.length) {
+    // No safe ops — keep the old summary list for context (caller already handled manual case).
+    if (finding.items && finding.items.length) {
+      const ul = document.createElement('ul');
+      ul.className = 'finding-items';
+      finding.items.slice(0, 20).forEach((it) => {
+        const li = document.createElement('li');
+        const label = it.title || it.path || it.url || it.id;
+        li.textContent = label + (it.extra ? ' — ' + it.extra : '');
+        if (it.url || it.path) li.title = (it.path ? it.path + ' · ' : '') + (it.url || '');
+        ul.appendChild(li);
+      });
+      body.appendChild(ul);
+      if ((finding.items || []).length > 20) {
+        const more = document.createElement('div');
+        more.className = 'finding-more';
+        more.textContent = '+ ' + (finding.count - Math.min(20, finding.items.length)) + ' more';
+        body.appendChild(more);
+      }
+    } else {
+      const none = document.createElement('div');
+      none.className = 'finding-none';
+      none.textContent = 'Manual fix suggested — no safe batch delete.';
+      body.appendChild(none);
+    }
+    return;
+  }
+  // Duplicate folders need merge (moves + deletes) — no per-item checkboxes, one bulk merge button.
+  if (kind === 'duplicate_folders') {
+    const hint = document.createElement('div');
+    hint.className = 'muted empty-hint';
+    hint.textContent =
+      'Merging moves bookmarks to the canonical folder, then deletes the duplicate.';
+    body.appendChild(hint);
+    const row = document.createElement('div');
+    row.className = 'finding-bulk-row';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toolbar-btn btn-danger';
+    btn.textContent = bulkActionLabelFor(finding, safeOps.length);
+    btn.title = 'Merge duplicate folders and delete duplicates now';
+    const master = body
+      .closest('.finding')
+      ?.querySelector('.finding-check') as HTMLInputElement | null;
+    const sync = (): void => {
+      const ok = Boolean(master?.checked);
+      btn.disabled = !ok;
+      btn.textContent = ctlText(safeOps.length);
+    };
+    const ctlText = (n: number): string => bulkActionLabelFor(finding, n);
+    btn.addEventListener('click', () => {
+      const plan: BookmarkChatPlan = {
+        answer: 'Merge duplicate folders — ' + safeOps.length + ' op(s).',
+        actions: safeOps,
+        note: 'Local — per-section merge',
+        source: 'fallback',
+      };
+      applyFindingDirect(finding, plan, btn);
+    });
+    // master change keeps button enabled in sync
+    if (master) master.addEventListener('change', sync);
+    row.appendChild(btn);
+    body.appendChild(row);
+    // Show list of duplicate folders needing merge
+    const ul = document.createElement('ul');
+    ul.className = 'finding-items';
+    (finding.items || []).slice(0, 20).forEach((it) => {
+      const li = document.createElement('li');
+      const label = it.title || it.path || it.url || it.id;
+      li.textContent = label + (it.extra ? ' — ' + it.extra : '');
+      if (it.path) li.title = it.path;
+      ul.appendChild(li);
+    });
+    body.appendChild(ul);
+    if ((finding.items || []).length > 20) {
+      const more = document.createElement('div');
+      more.className = 'finding-more';
+      more.textContent = '+ ' + (finding.count - Math.min(20, finding.items.length)) + ' more';
+      body.appendChild(more);
+    }
+    sync();
+    return;
+  }
+  // Per-item selectable list for 1:1 deletes/cleans (duplicates, broken, tracking).
+  const excluded = excludedFor(kind);
+  const hint = document.createElement('div');
+  hint.className = 'muted empty-hint';
+  hint.textContent =
+    kind === 'tracking'
+      ? 'Untick to leave a bookmark unchanged. Bulk cleans tracking params.'
+      : 'Untick to keep an item. Bulk deletes checked items immediately.';
+  body.appendChild(hint);
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Select all items in this section';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all items from this section';
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'toolbar-btn btn-danger finding-bulk-btn';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(deleteBtn);
+  body.appendChild(controls);
+  const listWrap = document.createElement('div');
+  listWrap.className = 'finding-items-checklist';
+  body.appendChild(listWrap);
+  function syncBulk(): void {
+    const master = body
+      .closest('.finding')
+      ?.querySelector('.finding-check') as HTMLInputElement | null;
+    const masterOn = Boolean(master?.checked);
+    const avail = (finding.items || []).filter((x) => !excluded.has(x.id));
+    const eff = masterOn ? avail.length : 0;
+    countEl.textContent = eff + ' of ' + finding.count + ' selected';
+    deleteBtn.textContent = bulkActionLabelFor(
+      finding,
+      (finding.sampleOps || []).filter((op) => {
+        if (!masterOn) return false;
+        if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
+          return !excluded.has((op as { bookmarkId: string }).bookmarkId);
+        if (op.op === 'delete_folder') return !excluded.has((op as { folderId: string }).folderId);
+        return true;
+      }).length,
+    );
+    deleteBtn.disabled = eff === 0;
+  }
+  function renderList(): void {
+    listWrap.innerHTML = '';
+    const all = finding.items || [];
+    const master = body
+      .closest('.finding')
+      ?.querySelector('.finding-check') as HTMLInputElement | null;
+    const masterOn = Boolean(master?.checked);
+    if (!all.length) {
+      const none = document.createElement('div');
+      none.className = 'muted empty-none';
+      none.textContent = 'No items.';
+      listWrap.appendChild(none);
+      syncBulk();
+      return;
+    }
+    all.slice(0, 60).forEach((it) => {
+      const isEx = excluded.has(it.id);
+      const row = document.createElement('label');
+      row.className =
+        'finding-item-row' + (isEx ? ' is-excluded' : '') + (masterOn ? '' : ' is-disabled');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !isEx;
+      chk.disabled = !masterOn;
+      chk.setAttribute('aria-label', 'Include ' + (it.title || it.id) + ' in cleanup');
+      chk.addEventListener('change', () => {
+        if (chk.checked) excluded.delete(it.id);
+        else excluded.add(it.id);
+        row.classList.toggle('is-excluded', !chk.checked);
+        refreshLocalCleanupPreview();
+        syncBulk();
+      });
+      const txt = document.createElement('span');
+      txt.className = 'finding-item-label';
+      const label = it.title || it.path || it.url || it.id;
+      txt.textContent = label + (it.extra ? ' — ' + it.extra : '');
+      txt.title = ((it.path ? it.path + ' · ' : '') + (it.url || '')).trim() || label;
+      row.appendChild(chk);
+      row.appendChild(txt);
+      listWrap.appendChild(row);
+    });
+    syncBulk();
+  }
+  selectAll.addEventListener('click', () => {
+    excluded.clear();
+    const master = body
+      .closest('.finding')
+      ?.querySelector('.finding-check') as HTMLInputElement | null;
+    if (master && !master.checked) master.checked = true;
+    renderList();
+    refreshLocalCleanupPreview();
+  });
+  clearAll.addEventListener('click', () => {
+    (finding.items || []).forEach((it) => excluded.add(it.id));
+    renderList();
+    refreshLocalCleanupPreview();
+  });
+  deleteBtn.addEventListener('click', () => {
+    const masterOn = Boolean(
+      (body.closest('.finding')?.querySelector('.finding-check') as HTMLInputElement | null)
+        ?.checked,
+    );
+    if (!masterOn) return;
+    const ids = new Set((finding.items || []).filter((x) => !excluded.has(x.id)).map((x) => x.id));
+    const ops = (finding.sampleOps || []).filter((op: ChatOp) => {
+      if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
+        return ids.has((op as { bookmarkId: string }).bookmarkId);
+      if (op.op === 'delete_folder') return ids.has((op as { folderId: string }).folderId);
+      return false;
+    });
+    if (!ops.length) return;
+    const label =
+      kind === 'tracking' ? 'Clean' : kind === 'duplicates' ? 'Delete duplicates' : 'Apply cleanup';
+    applyFindingDirect(
+      finding,
+      {
+        answer: label + ': ' + ops.length + ' op(s) from ' + finding.title + '.',
+        actions: ops,
+        note: 'Local — per-section delete',
+        source: 'fallback',
+      },
+      deleteBtn,
+    );
+  });
+  // Keep bulk state in sync when master toggles.
+  const masterEl = body
+    .closest('.finding')
+    ?.querySelector('.finding-check') as HTMLInputElement | null;
+  if (masterEl) masterEl.addEventListener('change', syncBulk);
+  renderList();
+}
+
 // Append interactive review controls for the Empty folders finding.
 // Title-only list hid location, so each row shows full path/bucket/depth + per-folder checkbox,
 // select-all/clear, show-more/less, and Locate/Delete actions.
@@ -2521,16 +2880,52 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
   const toggleList = document.createElement('button');
   toggleList.type = 'button';
   toggleList.className = 'toolbar-btn empty-toggle-list';
+  const deleteSelected = document.createElement('button');
+  deleteSelected.type = 'button';
+  deleteSelected.className = 'toolbar-btn btn-danger empty-delete-selected';
+  deleteSelected.title = 'Delete selected empty folders immediately (no preview)';
   controls.appendChild(countEl);
   controls.appendChild(selectAll);
   controls.appendChild(clearAll);
   controls.appendChild(toggleList);
+  controls.appendChild(deleteSelected);
   body.appendChild(controls);
   const list = document.createElement('div');
   list.className = 'empty-list';
   // Expanded list scrolls taller; collapsed stays compact.
   list.classList.toggle('is-expanded', emptyFolderExpanded);
   body.appendChild(list);
+  // Keep the bulk delete button in sync with selection and master checkbox.
+  function updateEmptyDeleteBtn(): void {
+    const eff = auditSelectedKinds.has(kind)
+      ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length
+      : 0;
+    deleteSelected.textContent = 'Delete selected (' + eff + ')';
+    deleteSelected.disabled = eff === 0;
+    deleteSelected.setAttribute('aria-label', 'Delete ' + eff + ' selected empty folders now');
+  }
+  // Bulk delete selected empty folders without going through the global preview.
+  deleteSelected.addEventListener('click', () => {
+    const eff = auditSelectedKinds.has(kind)
+      ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id))
+      : [];
+    if (!eff.length) return;
+    const ids = eff.map((x) => x.id);
+    const ops = (finding.sampleOps || []).filter(
+      (op) => op.op === 'delete_folder' && ids.includes(op.folderId),
+    );
+    if (!ops.length) return;
+    applyFindingDirect(
+      finding,
+      {
+        answer: 'Local cleanup: ' + ops.length + ' empty folder(s) deleted from this section.',
+        actions: ops,
+        note: 'Local — per-section delete',
+        source: 'fallback',
+      },
+      deleteSelected,
+    );
+  });
   // Render rows for current expanded state (path-sorted by analysis).
   function renderList(): void {
     const all = finding.items || [];
@@ -2540,6 +2935,7 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
       ? all.filter((it) => !emptyFolderExcluded.has(it.id)).length
       : 0;
     countEl.textContent = effectiveSelected + ' of ' + finding.count + ' selected';
+    updateEmptyDeleteBtn();
     toggleList.textContent = emptyFolderExpanded ? 'Show less' : 'Show all ' + all.length;
     toggleList.title = emptyFolderExpanded ? 'Collapse list' : 'Expand to show all folders';
     list.classList.toggle('is-expanded', emptyFolderExpanded);
@@ -2576,6 +2972,7 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
           ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length
           : 0;
         countEl.textContent = eff + ' of ' + finding.count + ' selected';
+        updateEmptyDeleteBtn();
       });
       const icon = document.createElement('span');
       icon.className = 'empty-icon';
@@ -2987,6 +3384,52 @@ function renderFindings(audit: BookmarkAudit): void {
             : 0;
           countInEmpty.textContent = eff + ' of ' + f.count + ' selected';
         }
+        // Keep the per-section delete button in sync with the master.
+        const delBtn = cardEl?.querySelector('.empty-delete-selected') as HTMLButtonElement | null;
+        if (delBtn) {
+          const eff = chk.checked
+            ? (f.items || []).filter((it) => !emptyFolderExcluded.has(it.id)).length
+            : 0;
+          delBtn.textContent = 'Delete selected (' + eff + ')';
+          delBtn.disabled = eff === 0;
+          delBtn.setAttribute('aria-label', 'Delete ' + eff + ' selected empty folders now');
+        }
+      } else {
+        // Generic findings: disable per-item checkboxes and bulk button when master is off.
+        const cardEl = chk.closest('.finding') as HTMLElement | null;
+        if (cardEl) {
+          const itemRows = cardEl.querySelectorAll('.finding-item-row');
+          itemRows.forEach((r) => {
+            const cb = r.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+            if (cb) cb.disabled = !chk.checked;
+            r.classList.toggle('is-disabled', !chk.checked);
+          });
+          const genCount = cardEl.querySelector('.empty-count') as HTMLElement | null;
+          if (genCount) {
+            const ex = excludedFor(f.kind);
+            const eff = chk.checked ? (f.items || []).filter((x) => !ex.has(x.id)).length : 0;
+            genCount.textContent = eff + ' of ' + f.count + ' selected';
+          }
+          const bulkBtn = cardEl.querySelector(
+            '.finding-bulk-btn, .finding-bulk-row .toolbar-btn',
+          ) as HTMLButtonElement | null;
+          if (bulkBtn) {
+            const ex = excludedFor(f.kind);
+            const eff = chk.checked ? (f.items || []).filter((x) => !ex.has(x.id)).length : 0;
+            bulkBtn.disabled = eff === 0;
+            bulkBtn.textContent = bulkActionLabelFor(
+              f,
+              (f.sampleOps || []).filter((op: ChatOp) => {
+                if (!chk.checked) return false;
+                if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
+                  return !ex.has((op as { bookmarkId: string }).bookmarkId);
+                if (op.op === 'delete_folder')
+                  return !ex.has((op as { folderId: string }).folderId);
+                return true;
+              }).length,
+            );
+          }
+        }
       }
       refreshLocalCleanupPreview();
       if (countEl)
@@ -3040,32 +3483,11 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Empty folders get an interactive review list (path/bucket/depth + per-folder checkboxes)
-    // instead of the truncated title-only bullet list used by other findings.
+    // Empty folders keeps its rich review list; other deletable findings get per-item checkboxes + bulk delete in place.
     if (f.kind === 'empty_folders') {
       appendEmptyFolderControls(body, f);
-    } else if (f.items && f.items.length) {
-      const ul = document.createElement('ul');
-      ul.className = 'finding-items';
-      f.items.slice(0, 20).forEach((it) => {
-        const li = document.createElement('li');
-        const label = it.title || it.path || it.url || it.id;
-        li.textContent = label + (it.extra ? ' — ' + it.extra : '');
-        if (it.url || it.path) li.title = (it.path ? it.path + ' · ' : '') + (it.url || '');
-        ul.appendChild(li);
-      });
-      body.appendChild(ul);
-      if ((f.items || []).length > 20) {
-        const more = document.createElement('div');
-        more.className = 'finding-more';
-        more.textContent = '+ ' + (f.count - Math.min(20, f.items.length)) + ' more';
-        body.appendChild(more);
-      }
     } else {
-      const none = document.createElement('div');
-      none.className = 'finding-none';
-      none.textContent = 'Manual fix suggested — no safe batch delete.';
-      body.appendChild(none);
+      appendGenericFindingControls(body, f);
     }
     card.appendChild(body);
     wrap.appendChild(card);
@@ -3195,7 +3617,6 @@ function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
   card.hidden = false;
   if (applyBtn) applyBtn.disabled = false;
   updateAuditSticky();
-  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 // Rebuild a local cleanup preview from the current checkbox selection.
@@ -3214,14 +3635,13 @@ function refreshLocalCleanupPreview(): void {
   const ops: ChatOp[] = [];
   selected.forEach((f) => {
     (f.sampleOps || []).forEach((op) => {
-      // Empty-folder exclusions came from per-row unticks in the review list.
-      if (
-        f.kind === 'empty_folders' &&
-        op.op === 'delete_folder' &&
-        emptyFolderExcluded.has(op.folderId)
-      ) {
+      // Per-item exclusions from row unticks (empty folders + duplicates/broken/tracking).
+      const exSet = excludedFor(f.kind);
+      if (op.op === 'delete_folder' && exSet.has((op as { folderId: string }).folderId)) return;
+      if (op.op === 'delete_bookmark' && exSet.has((op as { bookmarkId: string }).bookmarkId))
         return;
-      }
+      if (op.op === 'rename_bookmark' && exSet.has((op as { bookmarkId: string }).bookmarkId))
+        return;
       const sig = JSON.stringify(op);
       if (!seen.has(sig)) {
         seen.add(sig);
