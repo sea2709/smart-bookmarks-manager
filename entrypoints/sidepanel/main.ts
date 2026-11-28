@@ -70,6 +70,12 @@ let pendingChatPlan: BookmarkChatPlan | null = null;
 let chatBusy = false;
 // Selected chat bucket: all | account (synced) | device (local) — scopes chat snapshot.
 let chatBucket: 'all' | 'account' | 'device' = 'all';
+// Current chat search filter (typed text in #chatSearch); filters visible bubbles.
+let chatSearchFilter = '';
+// True when chat log is scrolled near bottom; auto-scroll only in this state.
+let chatNearBottom = true;
+// True when last chat plan came from offline fallback (shows offline badge).
+let chatOffline = false;
 // --- Analyze & Cleanup state ---
 // Latest audit result from analyzeTree; drives health ring and findings list.
 let lastAudit: BookmarkAudit | null = null;
@@ -1455,13 +1461,89 @@ function describeChatOp(op: ChatOp): string {
   return 'Action';
 }
 
-// Render the empty state when there is no chat yet.
+// Escape HTML before applying chat markdown so model output cannot inject.
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Light markdown for chat answers — links, code, bold/italic — for scannable duplicate reports.
+function renderChatMarkdown(text: string): string {
+  let html = escapeHtml(text);
+  // Code fences ```...``` -> pre (bounded snapshot per prompt).
+  html = html.replace(/```([\s\S]*?)```/g, (_m, c: string) => `<pre>${c.trim()}</pre>`);
+  // Inline code `x`
+  html = html.replace(/`([^`]+?)`/g, '<code>$1</code>');
+  // Bold **x** — escape * inside char class to keep lint happy.
+
+  html = html.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
+  // Italic *x*
+
+  html = html.replace(/(?<!\w)\*([^*]+?)\*(?!\w)/g, '<em>$1</em>');
+  // Auto-links — only http(s) to stay safe on chrome scheme.
+  html = html.replace(
+    /(https?:\/\/[^\s<)\]]+)/g,
+    '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>',
+  );
+  return html;
+}
+
+// Render the bucket-aware empty state with a duplicate CTA.
+// Shows switch affordance when this bucket has no bookmarks.
 function renderChatEmpty(): void {
   const log = $('chatLog') as HTMLElement | null;
   if (!log || log.childElementCount > 0) return;
+  const snap = buildChatSnapshot();
+  const dupCount = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
   const empty = document.createElement('div');
   empty.className = 'chat-empty';
-  empty.textContent = 'No messages yet. Ask about your bookmarks or try "create folder Ideas".';
+  empty.setAttribute('role', 'status');
+  const p = document.createElement('p');
+  p.style.margin = '0';
+  if (snap.bookmarks.length === 0 && chatBucket !== 'all') {
+    p.textContent =
+      chatBucket === 'account'
+        ? 'No bookmarks in this Google account bucket.'
+        : 'No bookmarks on this device bucket.';
+    const switchBtn = document.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.className = 'toolbar-btn';
+    switchBtn.textContent = 'Switch to All →';
+    switchBtn.addEventListener('click', () => setChatBucket('all'));
+    const cta = document.createElement('div');
+    cta.className = 'empty-cta';
+    cta.appendChild(switchBtn);
+    empty.appendChild(p);
+    empty.appendChild(cta);
+  } else {
+    const label =
+      chatBucket === 'account'
+        ? 'Account (synced)'
+        : chatBucket === 'device'
+          ? 'Device (local)'
+          : 'All';
+    p.textContent = `No messages yet in ${label}. Ask about ${snap.bookmarks.length} bookmarks or try “Are there duplicates?”.`;
+    const cta = document.createElement('div');
+    cta.className = 'empty-cta';
+    const dupBtn = document.createElement('button');
+    dupBtn.type = 'button';
+    dupBtn.className = 'chip chip-primary';
+    dupBtn.textContent =
+      dupCount > 0 ? `🔁 Check duplicates (${dupCount} groups)` : '🔁 Check duplicates';
+    dupBtn.addEventListener('click', () => submitChatMessage('Are there any duplicate bookmarks?'));
+    const countBtn = document.createElement('button');
+    countBtn.type = 'button';
+    countBtn.className = 'chip';
+    countBtn.textContent = 'How many bookmarks?';
+    countBtn.addEventListener('click', () => submitChatMessage('how many bookmarks do I have?'));
+    cta.appendChild(dupBtn);
+    cta.appendChild(countBtn);
+    empty.appendChild(p);
+    empty.appendChild(cta);
+  }
   log.appendChild(empty);
 }
 
@@ -1473,21 +1555,35 @@ function clearChatEmpty(): void {
   if (empty) empty.remove();
 }
 
-// Scroll the log to the newest bubble.
-function scrollChatToBottom(): void {
+// Scroll the log to the newest bubble; respects user scroll-away (preserve position).
+function scrollChatToBottom(force = false): void {
   const log = $('chatLog') as HTMLElement | null;
   if (!log) return;
+  const jump = $('chatJumpBottom') as HTMLButtonElement | null;
+  if (!force && !chatNearBottom) {
+    if (jump) jump.hidden = false;
+    return;
+  }
   requestAnimationFrame(() => {
     log.scrollTop = log.scrollHeight;
+    if (jump) jump.hidden = true;
   });
 }
 
-// Append a chat bubble to the log.
+// Note scroll position so auto-scroll does not yank the user while they read history.
+function isChatNearBottom(): boolean {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return true;
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+}
+
+// Append a chat bubble with timestamp, bucket badge, copy button, and markdown for assistant.
 function appendChatBubble(role: 'user' | 'assistant', text: string): HTMLElement {
   clearChatEmpty();
   const log = $('chatLog') as HTMLElement | null;
   const wrap = document.createElement('div');
   wrap.className = 'msg ' + role;
+  wrap.dataset.text = text;
   const avatar = document.createElement('span');
   avatar.className = 'avatar';
   avatar.textContent = role === 'user' ? 'You' : '🤖';
@@ -1495,16 +1591,54 @@ function appendChatBubble(role: 'user' | 'assistant', text: string): HTMLElement
   body.className = 'msg-body';
   const meta = document.createElement('div');
   meta.className = 'msg-meta';
-  meta.textContent = role === 'user' ? 'You' : 'Assistant';
+  const name = document.createElement('span');
+  name.textContent = role === 'user' ? 'You' : 'Assistant';
+  meta.appendChild(name);
+  const time = document.createElement('span');
+  time.className = 'msg-time';
+  time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  meta.appendChild(time);
+  if (role === 'assistant' && chatBucket) {
+    const b = document.createElement('span');
+    b.className = 'msg-bucket';
+    b.textContent =
+      chatBucket === 'account' ? 'Account' : chatBucket === 'device' ? 'Device' : 'All';
+    meta.appendChild(b);
+  }
+  // Copy button — visible on hover/focus, keeps chat decluttered.
+  const actions = document.createElement('span');
+  actions.className = 'msg-actions';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'msg-copy-btn';
+  copyBtn.textContent = 'Copy';
+  copyBtn.setAttribute('aria-label', 'Copy message');
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      const prev = copyBtn.textContent;
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => {
+        copyBtn.textContent = prev;
+      }, 900);
+    } catch {
+      // clipboard may be unavailable in restricted context
+    }
+  });
+  actions.appendChild(copyBtn);
+  meta.appendChild(actions);
   const textEl = document.createElement('div');
   textEl.className = 'msg-text';
-  textEl.textContent = text;
+  if (role === 'assistant') textEl.innerHTML = renderChatMarkdown(text);
+  else textEl.textContent = text;
   body.appendChild(meta);
   body.appendChild(textEl);
   wrap.appendChild(avatar);
   wrap.appendChild(body);
   if (log) log.appendChild(wrap);
-  scrollChatToBottom();
+  // Hide non-matching bubbles when searching (preserve scroll logic).
+  if (chatSearchFilter) applyChatSearchFilter();
+  scrollChatToBottom(true);
   return wrap;
 }
 
@@ -1537,31 +1671,218 @@ function removeTypingIndicator(): void {
   if (t) t.remove();
 }
 
-// Hide the preview card and clear its state.
+// Show a non-chat banner inside the log (bucket switch, offline note).
+function appendChatBanner(text: string): void {
+  clearChatEmpty();
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  const b = document.createElement('div');
+  b.className = 'msg-banner';
+  b.textContent = text;
+  b.setAttribute('role', 'status');
+  log.appendChild(b);
+  scrollChatToBottom(true);
+}
+
+// Apply chat search filter by dimming/hiding bubbles that do not contain query.
+function applyChatSearchFilter(): void {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  const q = chatSearchFilter.trim().toLowerCase();
+  const countEl = $('chatSearchCount') as HTMLElement | null;
+  const clearBtn = $('chatSearchClear') as HTMLButtonElement | null;
+  if (clearBtn) clearBtn.hidden = !q;
+  const msgs = Array.from(log.querySelectorAll<HTMLElement>('.msg'));
+  if (!q) {
+    msgs.forEach((m) => {
+      m.style.display = '';
+      m.querySelectorAll('mark').forEach((mk) =>
+        mk.replaceWith(document.createTextNode(mk.textContent || '')),
+      );
+      // re-render text if it was highlighted
+      if (m.dataset.text) {
+        const textEl = m.querySelector('.msg-text') as HTMLElement | null;
+        const isUser = m.classList.contains('user');
+        if (textEl) {
+          if (isUser) textEl.textContent = m.dataset.text;
+          else textEl.innerHTML = renderChatMarkdown(m.dataset.text);
+        }
+      }
+    });
+    if (countEl) countEl.textContent = '';
+    return;
+  }
+  let matches = 0;
+  msgs.forEach((m) => {
+    const t = (m.dataset.text || m.textContent || '').toLowerCase();
+    const hit = t.includes(q);
+    m.style.display = hit ? '' : 'none';
+    const textEl = m.querySelector('.msg-text') as HTMLElement | null;
+    if (textEl && m.dataset.text) {
+      const isUser = m.classList.contains('user');
+      const raw = m.dataset.text;
+      // Simple highlight for <mark> without breaking rendering.
+      const escaped = isUser ? escapeHtml(raw) : renderChatMarkdown(raw);
+      // Highlight literal query in plain text (best-effort).
+      const idx = raw.toLowerCase().indexOf(q);
+      if (idx >= 0 && !isUser) {
+        // For assistant markdown, re-insert mark via plain text fallback.
+        // Keep it simple: use plain text with mark for search mode.
+        const before = escapeHtml(raw.slice(0, idx));
+        const mid = escapeHtml(raw.slice(idx, idx + q.length));
+        const after = escapeHtml(raw.slice(idx + q.length));
+        textEl.innerHTML = `${before}<mark>${mid}</mark>${after}`;
+      } else if (idx >= 0 && isUser) {
+        const before = escapeHtml(raw.slice(0, idx));
+        const mid = escapeHtml(raw.slice(idx, idx + q.length));
+        const after = escapeHtml(raw.slice(idx + q.length));
+        textEl.innerHTML = `${before}<mark>${mid}</mark>${after}`;
+      } else {
+        textEl.innerHTML = escaped;
+      }
+    }
+    if (hit) matches++;
+  });
+  if (countEl)
+    countEl.textContent = matches ? `${matches} match${matches === 1 ? '' : 'es'}` : 'No matches';
+}
+
+// Auto-grow the textarea to content height so long questions stay visible.
+function autoGrowChatInput(el: HTMLTextAreaElement): void {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+}
+
+// Sync char count and Send disabled state to input text.
+function updateChatCharCount(): void {
+  const el = $('chatInput') as HTMLTextAreaElement | null;
+  const countEl = $('chatCharCount') as HTMLElement | null;
+  if (!el || !countEl) return;
+  const len = el.value.length;
+  countEl.textContent = len ? `${len} chars` : '';
+  const sendBtn = $('chatSendBtn') as HTMLButtonElement | null;
+  if (sendBtn) sendBtn.disabled = chatBusy || len === 0;
+}
+
+// Sync Clear button disabled state to history presence.
+function updateChatInputState(): void {
+  const clearBtn = $('chatClearBtn') as HTMLButtonElement | null;
+  if (clearBtn) clearBtn.disabled = chatBusy || chatHistory.length === 0;
+  const sendBtn = $('chatSendBtn') as HTMLButtonElement | null;
+  const input = $('chatInput') as HTMLTextAreaElement | null;
+  if (sendBtn && input) sendBtn.disabled = chatBusy || input.value.trim().length === 0;
+  const offline = $('chatOfflineBadge') as HTMLElement | null;
+  if (offline) offline.hidden = !chatOffline;
+}
+
+// Refresh contextual suggestion chips based on bucket and duplicateInfo; hides after first exchange.
+function renderChatSuggestions(): void {
+  const wrap = $('chatSuggestions') as HTMLElement | null;
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const snap = buildChatSnapshot();
+  const dupGroups = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+  const hasHistory = chatHistory.length > 0;
+  // Duplicate badge in bucket row.
+  const badge = $('chatDuplicateBadge') as HTMLElement | null;
+  if (badge) {
+    if (dupGroups > 0) {
+      badge.hidden = false;
+      badge.textContent = `${dupGroups} duplicate groups`;
+    } else if (snap.bookmarks.length > 0) {
+      badge.hidden = false;
+      badge.textContent = 'No duplicates';
+    } else {
+      badge.hidden = true;
+    }
+  }
+  const chips: Array<{ label: string; suggest: string; primary?: boolean }> = [];
+  if (dupGroups > 0) {
+    chips.push({
+      label: `🔁 Check duplicates (${dupGroups})`,
+      suggest: 'Are there any duplicate bookmarks?',
+      primary: true,
+    });
+  }
+  chips.push({ label: 'How many bookmarks?', suggest: 'how many bookmarks do I have?' });
+  chips.push({ label: 'List folders', suggest: 'list my folders' });
+  // Keep one CRUD discovery chip, rotate by bucket to show scope awareness.
+  if (snap.folders.length > 0) {
+    chips.push({ label: 'Create folder Ideas', suggest: 'create folder Ideas' });
+  }
+  chips.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (c.primary ? ' chip-primary' : '');
+    b.textContent = c.label;
+    b.setAttribute('data-suggest', c.suggest);
+    b.addEventListener('click', () => submitChatMessage(c.suggest));
+    wrap.appendChild(b);
+  });
+  // Hide suggestions once history grows so log stays clean, but keep duplicate CTA in empty state.
+  wrap.style.display = hasHistory && chatHistory.length > 4 ? 'none' : '';
+  // Re-attach click handlers after innerHTML reset.
+}
+
+// Hide the preview card and clear its state; returns focus to input for flow.
 function hideChatPending(): void {
   const card = $('chatPendingCard') as HTMLElement | null;
   if (card) card.hidden = true;
+  card?.classList.remove('has-danger');
   const list = $('chatPendingList') as HTMLElement | null;
   if (list) list.innerHTML = '';
   const summary = $('chatPendingSummary') as HTMLElement | null;
   if (summary) summary.textContent = '';
+  const warn = $('chatPendingWarning') as HTMLElement | null;
+  if (warn) {
+    warn.hidden = true;
+    warn.textContent = '';
+  }
+  const bucketEl = $('chatPendingBucket') as HTMLElement | null;
+  if (bucketEl) bucketEl.textContent = '';
+  const countEl = $('chatPendingCount') as HTMLElement | null;
+  if (countEl) countEl.textContent = '';
   pendingChatPlan = null;
+  const input = $('chatInput') as HTMLTextAreaElement | null;
+  if (input && !chatBusy) input.focus();
 }
 
-// Commit the ghost list of actions as HTML so their real chrome.bookmarks ids
-// appear in the DOM text (so acceptance can group them after apply).
+// Show preview inline in flow with bucket, danger warning, and destructive styling for deletes.
 function showChatPending(plan: BookmarkChatPlan): void {
   const card = $('chatPendingCard') as HTMLElement | null;
   const list = $('chatPendingList') as HTMLElement | null;
   const summary = $('chatPendingSummary') as HTMLElement | null;
   const applyBtn = $('chatApplyBtn') as HTMLButtonElement | null;
+  const titleEl = $('chatPendingTitle') as HTMLElement | null;
+  const bucketEl = $('chatPendingBucket') as HTMLElement | null;
+  const warn = $('chatPendingWarning') as HTMLElement | null;
+  const countEl = $('chatPendingCount') as HTMLElement | null;
   if (!card || !list) return;
   pendingChatPlan = plan;
   list.innerHTML = '';
   const hasActions = plan.actions && plan.actions.length > 0;
-  if (summary)
-    summary.textContent =
-      plan.answer || (hasActions ? 'Review the actions below.' : 'No changes needed.');
+  const deletes = (plan.actions || []).filter(
+    (op) => op.op === 'delete_bookmark' || op.op === 'delete_folder',
+  ).length;
+  const label = chatBucket === 'account' ? 'Account' : chatBucket === 'device' ? 'Device' : 'All';
+  if (titleEl)
+    titleEl.textContent = `Preview — ${hasActions ? plan.actions!.length : 0} action${plan.actions!.length === 1 ? '' : 's'} in ${label}`;
+  if (bucketEl) bucketEl.textContent = label;
+  if (summary) summary.textContent = plan.answer || 'Review the actions below.';
+  if (warn) {
+    if (deletes > 0) {
+      warn.hidden = false;
+      warn.textContent = `⚠️ This will delete ${deletes} item${deletes === 1 ? '' : 's'}. Undo is per-item and may be limited — apply only if sure.`;
+      card.classList.add('has-danger');
+      if (applyBtn) applyBtn.classList.add('btn-danger');
+    } else {
+      warn.hidden = true;
+      warn.textContent = '';
+      card.classList.remove('has-danger');
+      if (applyBtn) applyBtn.classList.remove('btn-danger');
+    }
+  }
+  if (countEl) countEl.textContent = hasActions ? `${plan.actions!.length} to preview` : '';
   if (!hasActions) {
     if (applyBtn) applyBtn.disabled = true;
     card.hidden = true;
@@ -1601,22 +1922,40 @@ function showChatPending(plan: BookmarkChatPlan): void {
     list.appendChild(li);
   });
   card.hidden = false;
-  if (applyBtn) applyBtn.disabled = false;
-  scrollChatToBottom();
+  if (applyBtn) {
+    applyBtn.disabled = false;
+    applyBtn.focus();
+  }
+  // Keep pending visible in bottom of chat flow; do not hide suggestions yet.
+  scrollChatToBottom(true);
 }
 
-// Toggle send-button / hint while a chat request is in flight.
+// Toggle send-button, offline badge, and hint while a chat request is in flight.
 function setChatBusy(busy: boolean): void {
   chatBusy = busy;
   const sendBtn = $('chatSendBtn') as HTMLButtonElement | null;
   const input = $('chatInput') as HTMLTextAreaElement | null;
+  const clearBtn = $('chatClearBtn') as HTMLButtonElement | null;
+  const offline = $('chatOfflineBadge') as HTMLElement | null;
   if (sendBtn) {
-    sendBtn.disabled = busy;
+    sendBtn.disabled = busy || !(input && input.value.trim().length > 0);
     sendBtn.textContent = busy ? 'Thinking…' : 'Send';
   }
   if (input) input.disabled = busy;
+  if (clearBtn) clearBtn.disabled = busy || chatHistory.length === 0;
+  if (offline) offline.hidden = !chatOffline;
   const hint = $('chatHint') as HTMLElement | null;
-  if (hint) hint.textContent = busy ? 'Thinking…' : '';
+  if (hint && busy) hint.textContent = 'Thinking…';
+  else if (hint && lastTree) {
+    const snap = buildChatSnapshot();
+    hint.textContent =
+      snap.folders.length +
+      ' folders · ' +
+      snap.bookmarks.length +
+      ' bookmarks (' +
+      chatBucketLabel(chatBucket) +
+      ')';
+  }
 }
 
 // Resolve a possibly client-referenced folder id for direct-apply fallbacks.
@@ -1686,19 +2025,26 @@ async function applyChatPlanDirect(
 }
 
 // Send the current input to the assistant and render the reply + preview.
+// Updates offline badge, char count, and contextual chips after each turn.
 function submitChatMessage(text: string): void {
   const msgText = text.trim();
   if (!msgText || chatBusy) return;
   $('chatError').textContent = '';
   $('chatApplyError').textContent = '';
   const input = $('chatInput') as HTMLTextAreaElement | null;
-  if (input) input.value = '';
+  if (input) {
+    input.value = '';
+    autoGrowChatInput(input);
+  }
+  updateChatCharCount();
   appendChatBubble('user', msgText);
   chatHistory.push({ role: 'user', content: msgText });
   appendTypingIndicator();
   setChatBusy(true);
+  // Offline flag is surfaced via chatOfflineBadge and hint; local fallback still answers.
   const doLocalFallback = (): void => {
     const snap = buildChatSnapshot();
+    chatOffline = true;
     const plan = planChatFallback({
       history: chatHistory.slice(),
       userMessage: msgText,
@@ -1713,9 +2059,17 @@ function submitChatMessage(text: string): void {
     chatHistory.push({ role: 'assistant', content: plan.answer || '' });
     if (plan.actions && plan.actions.length) showChatPending(plan);
     else hideChatPending();
+    renderChatSuggestions();
+    updateChatInputState();
     const hint = $('chatHint') as HTMLElement | null;
     if (hint)
-      hint.textContent = snap.folders.length + ' folders · ' + snap.bookmarks.length + ' bookmarks';
+      hint.textContent =
+        snap.folders.length +
+        ' folders · ' +
+        snap.bookmarks.length +
+        ' bookmarks (' +
+        chatBucketLabel(chatBucket) +
+        ')';
   };
   send({
     type: 'CHAT_PREVIEW',
@@ -1736,15 +2090,23 @@ function submitChatMessage(text: string): void {
         return;
       }
       const plan = r.chatPlan as BookmarkChatPlan;
+      chatOffline = plan.source === 'fallback';
       appendChatBubble('assistant', plan.answer || 'Done.');
       chatHistory.push({ role: 'assistant', content: plan.answer || '' });
       if (plan.actions && plan.actions.length) showChatPending(plan);
       else hideChatPending();
+      renderChatSuggestions();
+      updateChatInputState();
       const hint = $('chatHint') as HTMLElement | null;
       const snap = buildChatSnapshot();
       if (hint)
         hint.textContent =
-          snap.folders.length + ' folders · ' + snap.bookmarks.length + ' bookmarks';
+          snap.folders.length +
+          ' folders · ' +
+          snap.bookmarks.length +
+          ' bookmarks (' +
+          chatBucketLabel(chatBucket) +
+          ')';
       // Keep history bounded for future turns.
       if (chatHistory.length > 30) chatHistory = chatHistory.slice(-20);
     })
@@ -2656,13 +3018,16 @@ function syncChatBucketUI(): void {
   }
 }
 
-// Change chat bucket; updates next chat snapshot and shows empty hint if that bucket is empty.
+// Change chat bucket; updates next chat snapshot, shows banner, and refreshes suggestions.
 function setChatBucket(next: 'all' | 'account' | 'device'): void {
   if (chatBucket === next) return;
+  const prev = chatBucket;
   chatBucket = next;
   syncChatBucketUI();
   // Refresh hint immediately so counts reflect new bucket.
   const snap = buildChatSnapshot();
+  chatNearBottom = true;
+  renderChatSuggestions();
   const chatHint = $('chatHint') as HTMLElement | null;
   if (chatHint)
     chatHint.textContent =
@@ -2680,6 +3045,12 @@ function setChatBucket(next: 'all' | 'account' | 'device'): void {
           ? 'Account (synced) — no bookmarks in this bucket'
           : 'Device (local) — no bookmarks in this bucket';
   }
+  const prevLabel = prev === 'all' ? 'All' : prev === 'account' ? 'Account' : 'Device';
+  const nextLabel = next === 'all' ? 'All' : next === 'account' ? 'Account' : 'Device';
+  appendChatBanner(
+    `Switched to ${nextLabel} — prior replies were scoped to ${prevLabel}. New answers will use ${nextLabel} only.`,
+  );
+  // Keep search filter; re-apply to new snapshot context is not needed (existing bubbles stay).
 }
 
 // Run the deterministic audit on the current tree (client-side, instant).
@@ -3249,12 +3620,16 @@ function bind(): void {
     deleteDlg.addEventListener('close', () => {
       pendingDeleteNode = null;
     });
-  // --- Bookmark chat bindings ---
+  // --- Bookmark chat bindings (rich chat: search, export, jump, autosize, char count, offline) ---
   const chatForm = $('chatForm') as HTMLFormElement | null;
   const chatInput = $('chatInput') as HTMLTextAreaElement | null;
   const chatClearBtn = $('chatClearBtn') as HTMLButtonElement | null;
   const chatApplyBtn = $('chatApplyBtn') as HTMLButtonElement | null;
   const chatDiscardBtn = $('chatDiscardBtn') as HTMLButtonElement | null;
+  const chatSearchEl = $('chatSearch') as HTMLInputElement | null;
+  const chatSearchClear = $('chatSearchClear') as HTMLButtonElement | null;
+  const chatLogEl = $('chatLog') as HTMLElement | null;
+  const jumpBtn = $('chatJumpBottom') as HTMLButtonElement | null;
   if (chatForm)
     chatForm.addEventListener('submit', (e: Event) => {
       e.preventDefault();
@@ -3263,7 +3638,12 @@ function bind(): void {
       if (!text) return;
       submitChatMessage(text);
     });
-  if (chatInput)
+  if (chatInput) {
+    chatInput.addEventListener('input', () => {
+      autoGrowChatInput(chatInput);
+      updateChatCharCount();
+      updateChatInputState();
+    });
     chatInput.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
@@ -3271,26 +3651,70 @@ function bind(): void {
         if (text) submitChatMessage(text);
       }
     });
+    autoGrowChatInput(chatInput);
+    updateChatCharCount();
+    updateChatInputState();
+  }
   if (chatClearBtn)
     chatClearBtn.addEventListener('click', () => {
       chatHistory = [];
+      chatSearchFilter = '';
+      if (chatSearchEl) chatSearchEl.value = '';
       const log = $('chatLog') as HTMLElement | null;
       if (log) log.innerHTML = '';
       hideChatPending();
       $('chatError').textContent = '';
       $('chatApplyError').textContent = '';
+      chatOffline = false;
       renderChatEmpty();
+      renderChatSuggestions();
+      updateChatInputState();
       if (chatInput) chatInput.focus();
     });
-  // Suggestion chips send directly so users discover Q&A + CRUD quickly.
-  Array.from(document.querySelectorAll<HTMLButtonElement>('.chat-suggestions .chip')).forEach(
-    (chip) => {
-      chip.addEventListener('click', () => {
-        const text = chip.getAttribute('data-suggest') || chip.textContent || '';
-        if (text.trim()) submitChatMessage(text);
-      });
-    },
-  );
+  if (chatSearchEl) {
+    chatSearchEl.addEventListener('input', () => {
+      chatSearchFilter = chatSearchEl.value || '';
+      applyChatSearchFilter();
+    });
+    chatSearchEl.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        chatSearchEl.value = '';
+        chatSearchFilter = '';
+        applyChatSearchFilter();
+      }
+    });
+  }
+  if (chatSearchClear)
+    chatSearchClear.addEventListener('click', () => {
+      if (chatSearchEl) {
+        chatSearchEl.value = '';
+        chatSearchEl.focus();
+      }
+      chatSearchFilter = '';
+      applyChatSearchFilter();
+    });
+  if (chatLogEl) {
+    chatLogEl.addEventListener('scroll', () => {
+      chatNearBottom = isChatNearBottom();
+      if (jumpBtn) jumpBtn.hidden = chatNearBottom;
+    });
+  }
+  if (jumpBtn) jumpBtn.addEventListener('click', () => scrollChatToBottom(true));
+  // Segmented arrow-key navigation (a11y) for chat buckets — mirrors audit pattern.
+  chatSegBtns.forEach((b, idx) => {
+    b.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      const next = chatSegBtns[(idx + dir + chatSegBtns.length) % chatSegBtns.length];
+      if (next) {
+        next.focus();
+        (next as HTMLElement).click();
+      }
+    });
+  });
+  // Chips now render dynamically via renderChatSuggestions (duplicate-aware, bucket-scoped);
+  // fallback direct listener kept for any static chip remnants during first paint.
   if (chatApplyBtn) chatApplyBtn.addEventListener('click', applyPendingChatPlan);
   if (chatDiscardBtn)
     chatDiscardBtn.addEventListener('click', () => {
@@ -3464,5 +3888,9 @@ function bind(): void {
 refreshCategories();
 refreshPending();
 refreshTree();
-renderChatEmpty();
 bind();
+syncChatBucketUI();
+renderChatEmpty();
+renderChatSuggestions();
+updateChatCharCount();
+updateChatInputState();

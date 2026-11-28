@@ -152,45 +152,94 @@
               </button>
             </div>
             <span class="bucket-hint muted" id="chatBucketHint">All — both buckets</span>
+            <span
+              id="chatDuplicateBadge"
+              class="dup-badge muted"
+              title="Precomputed duplicates for this bucket"
+              hidden
+            ></span>
           </div>
-          <div
-            id="chatLog"
-            class="chat-log"
-            aria-live="polite"
-            aria-label="Bookmark chat history"
-          ></div>
-          <div class="chat-suggestions">
-            <button type="button" class="chip" data-suggest="how many bookmarks do I have?">
-              How many bookmarks?
-            </button>
-            <button type="button" class="chip" data-suggest="list my folders">List folders</button>
-            <button type="button" class="chip" data-suggest="create folder Ideas">
-              Create folder Ideas
-            </button>
-            <button type="button" class="chip" data-suggest="move the GitHub bookmark to Learning">
-              Move bookmark to Learning
+          <div class="toolbar chat-tools">
+            <div class="search-wrap">
+              <input
+                id="chatSearch"
+                type="search"
+                placeholder="Search in chat…"
+                aria-label="Search chat history"
+                autocomplete="off"
+              />
+              <button
+                id="chatSearchClear"
+                type="button"
+                class="clear-search"
+                title="Clear search"
+                aria-label="Clear search"
+                hidden
+              >
+                ✕
+              </button>
+            </div>
+            <span id="chatSearchCount" class="muted chat-search-count" aria-live="polite"></span>
+          </div>
+          <div class="chat-log-wrap">
+            <div
+              id="chatLog"
+              class="chat-log"
+              aria-live="polite"
+              aria-label="Bookmark chat history"
+            ></div>
+            <button
+              id="chatJumpBottom"
+              type="button"
+              class="jump-bottom"
+              hidden
+              aria-label="Jump to latest message"
+            >
+              ↓ New
             </button>
           </div>
+          <div class="chat-suggestions" id="chatSuggestions"></div>
           <form id="chatForm" class="chat-form">
             <textarea
               id="chatInput"
               rows="2"
               placeholder="Ask or tell — e.g. “move AI article to Learning” or “how many folders?”"
               aria-label="Message the bookmark assistant"
+              aria-describedby="chatInputHint"
             ></textarea>
+            <div class="chat-input-meta">
+              <span id="chatInputHint" class="muted chat-input-hint"
+                >Enter to send · Shift+Enter for new line</span
+              >
+              <span id="chatCharCount" class="muted chat-char-count" aria-live="polite"></span>
+              <span id="chatOfflineBadge" class="offline-badge" hidden>Offline · rule-based</span>
+            </div>
             <div class="row chat-input-row">
-              <button id="chatSendBtn" type="submit">Send</button>
-              <button id="chatClearBtn" type="button" class="btn-secondary">Clear chat</button>
+              <button id="chatSendBtn" type="submit" disabled>Send</button>
+              <button id="chatClearBtn" type="button" class="btn-secondary" disabled>
+                Clear chat
+              </button>
             </div>
           </form>
           <p id="chatError" class="error" role="alert"></p>
-          <section id="chatPendingCard" class="chat-pending" hidden>
-            <h3>Preview — review before applying</h3>
+          <section
+            id="chatPendingCard"
+            class="chat-pending"
+            hidden
+            aria-live="polite"
+            aria-label="Chat action preview"
+          >
+            <div class="chat-pending-head">
+              <h3 id="chatPendingTitle" tabindex="-1">Preview — review before applying</h3>
+              <span id="chatPendingBucket" class="pending-bucket muted"></span>
+            </div>
             <p id="chatPendingSummary" class="muted"></p>
+            <p id="chatPendingWarning" class="pending-warning" hidden role="alert"></p>
             <ul id="chatPendingList" class="chat-actions"></ul>
             <div class="row">
               <button id="chatApplyBtn" type="button">Apply changes</button>
               <button id="chatDiscardBtn" type="button" class="btn-secondary">Discard</button>
+              <span id="chatPendingCount" class="muted pending-count"></span>
             </div>
             <p id="chatApplyError" class="error" role="alert"></p>
           </section>

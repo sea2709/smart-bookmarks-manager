@@ -75,16 +75,64 @@ details[open] > .section-header .section-caret {
   display: grid;
   gap: 10px;
 }
+.chat-tools {
+  gap: 8px;
+}
+.chat-tools .search-wrap {
+  flex: 1 1 auto;
+}
+.chat-search-count {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.dup-badge {
+  font-size: 11px;
+  background: #fef7e0;
+  border: 1px solid #f9e79f;
+  color: #b06000;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40%;
+}
+.chat-log-wrap {
+  position: relative;
+}
 .chat-log {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 340px;
+  max-height: 420px;
+  min-height: 140px;
   overflow: auto;
   border: 1px solid #eef1f4;
   border-radius: 10px;
   padding: 10px;
   background: #fafbfc;
+  scroll-behavior: smooth;
+}
+.chat-log:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+.jump-bottom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  background: #202124;
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+}
+.jump-bottom:hover {
+  background: #3c4043;
 }
 .chat-empty {
   border: 1px dashed #dadce0;
@@ -94,6 +142,16 @@ details[open] > .section-header .section-caret {
   font-size: 12px;
   text-align: center;
   background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+.chat-empty .empty-cta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 .msg {
   display: flex;
@@ -125,6 +183,46 @@ details[open] > .section-header .section-caret {
   font-size: 10.5px;
   color: #80868b;
   margin-bottom: 2px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.msg-time {
+  font-variant-numeric: tabular-nums;
+}
+.msg-bucket {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: #f1f3f4;
+  color: #5f6368;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.msg-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+  opacity: 0;
+}
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions {
+  opacity: 1;
+}
+.msg-copy-btn {
+  background: none;
+  border: 1px solid transparent;
+  color: #5f6368;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.msg-copy-btn:hover {
+  background: #f1f3f4;
+  border-color: #dadce0;
 }
 .msg-text {
   white-space: pre-wrap;
@@ -134,6 +232,40 @@ details[open] > .section-header .section-caret {
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 12.5px;
+}
+.msg-text a {
+  color: #1a73e8;
+  text-decoration: underline;
+  word-break: break-all;
+}
+.msg-text code {
+  background: #f1f3f4;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11.5px;
+}
+.msg-text pre {
+  background: #f8f9fb;
+  border: 1px solid #eef1f4;
+  border-radius: 6px;
+  padding: 6px 8px;
+  overflow: auto;
+  font-size: 11.5px;
+}
+.msg-text mark {
+  background: #feef9b;
+  padding: 0 1px;
+  border-radius: 2px;
+}
+.msg-banner {
+  background: #fff8e1;
+  border: 1px dashed #f9e79f;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #5f4a00;
+  text-align: center;
 }
 .msg.user .msg-text {
   background: #e8f0fe;
@@ -151,6 +283,9 @@ details[open] > .section-header .section-caret {
   flex-wrap: wrap;
   gap: 6px;
 }
+.chat-suggestions:empty {
+  display: none;
+}
 .chip {
   background: #fff;
   color: #1a73e8;
@@ -159,26 +294,115 @@ details[open] > .section-header .section-caret {
   font-size: 11.5px;
   border-radius: 999px;
   cursor: pointer;
+  transition: background 0.12s ease;
 }
 .chip:hover {
   background: #e8f0fe;
 }
+.chip:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+.chip.chip-primary {
+  background: #e8f0fe;
+  border-color: #d2e3fc;
+  font-weight: 700;
+}
 .chat-form {
   display: grid;
+  gap: 4px;
+}
+.chat-input-meta {
+  display: flex;
   gap: 8px;
+  align-items: center;
+  font-size: 10.5px;
+}
+.chat-input-hint {
+  flex: 1 1 auto;
+}
+.chat-char-count {
+  font-variant-numeric: tabular-nums;
+}
+.offline-badge {
+  font-size: 10px;
+  font-weight: 700;
+  background: #fef7e0;
+  color: #b06000;
+  border: 1px solid #f9e79f;
+  border-radius: 999px;
+  padding: 1px 6px;
 }
 .chat-input-row {
   margin-top: 0;
+  flex-direction: row;
+}
+.chat-input-row button {
+  flex: 1 1 auto;
+}
+#chatInput {
+  min-height: 44px;
+  max-height: 120px;
+  font-size: 13px;
+}
+#chatInput:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 1px;
 }
 .chat-pending {
   border: 1px solid #d2e3fc;
   background: #f8fafe;
   border-radius: 10px;
   padding: 10px;
+  position: sticky;
+  bottom: 0;
+  box-shadow: 0 -4px 12px rgba(26, 115, 232, 0.06);
+}
+.chat-pending.has-danger {
+  border-color: #f1c5c0;
+  background: #fef8f8;
+}
+.chat-pending-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
 }
 .chat-pending h3 {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 13px;
+}
+.chat-pending h3:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+.pending-bucket {
+  font-size: 11px;
+}
+.pending-warning {
+  background: #fce8e6;
+  border: 1px solid #f1c5c0;
+  color: #b3261e;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  margin: 8px 0 0;
+}
+.pending-count {
+  margin-left: auto;
+  font-size: 11px;
+}
+#chatApplyBtn.btn-danger {
+  background: #b3261e;
+  border-color: #b3261e;
+}
+#chatApplyBtn.btn-danger:hover {
+  background: #c51a1a;
+}
+#chatApplyBtn:focus-visible,
+#chatDiscardBtn:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
 }
 .chat-actions {
   margin: 8px 0;
@@ -305,6 +529,10 @@ details[open] > .section-header .section-caret {
   background: #fff;
   color: #1a73e8;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.seg-btn:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
 }
 .bucket-hint {
   font-size: 11px;
