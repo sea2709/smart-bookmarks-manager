@@ -1,9 +1,9 @@
 /* MV3 service worker: capture, dedupe, auto-move, verify plumbing. */
 import {
-  DEFAULT_API_BASE_URL,
+  API_BASE_URL,
   DEFAULT_CLASSIFIER_PROMPT,
-  DEFAULT_MODEL,
   FALLBACK_FOLDER,
+  MUSE_MODEL,
   STORAGE_KEYS as K,
 } from '../lib/defaults';
 import { extractExcerpt } from '../lib/excerpt';
@@ -19,19 +19,26 @@ function storageSet(obj: Record<string, unknown>): Promise<void> {
   return chrome.storage.local.set(obj);
 }
 
+// Remove legacy apiBaseUrl/museModel left by older versions; they now live in build-time env vars.
+// chrome.storage.local.remove deletes keys without touching other settings.
+function cleanupLegacyEnvSettings(): void {
+  try {
+    chrome.storage.local.remove(['apiBaseUrl', 'museModel']);
+  } catch {
+    /* ignore: keys may not exist on fresh installs */
+  }
+}
+
 // Seed missing settings from defaults so first run works without manual setup.
 function ensureDefaults(): Promise<Record<string, string>> {
-  return storageGet([K.classifierPrompt, K.apiBaseUrl, K.museModel, K.fallbackFolder]).then(
-    (s: StoredSettings) => {
-      const next: Record<string, string> = {};
-      if (!s[K.classifierPrompt]) next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
-      if (!s[K.apiBaseUrl]) next[K.apiBaseUrl] = DEFAULT_API_BASE_URL;
-      if (!s[K.museModel]) next[K.museModel] = DEFAULT_MODEL;
-      if (!s[K.fallbackFolder]) next[K.fallbackFolder] = FALLBACK_FOLDER;
-      if (Object.keys(next).length) return storageSet(next).then(() => next);
-      return {};
-    },
-  );
+  cleanupLegacyEnvSettings();
+  return storageGet([K.classifierPrompt, K.fallbackFolder]).then((s: StoredSettings) => {
+    const next: Record<string, string> = {};
+    if (!s[K.classifierPrompt]) next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
+    if (!s[K.fallbackFolder]) next[K.fallbackFolder] = FALLBACK_FOLDER;
+    if (Object.keys(next).length) return storageSet(next).then(() => next);
+    return {};
+  });
 }
 
 // List one-level categories from the bookmark tree; this is the classifier's folder list.
@@ -141,11 +148,12 @@ function getExcerpt(tab: chrome.tabs.Tab | null): Promise<string> {
 }
 
 // Classify with Muse when configured; always resolve to a placement suggestion, never reject.
+// baseUrl and model come from build-time env constants, not per-user storage.
 function classify(input: ClassifyInput, settings: StoredSettings): Promise<ClassifyResult> {
   const client = new MuseClient({
     apiKey: settings[K.apiKey],
-    baseUrl: settings[K.apiBaseUrl],
-    model: settings[K.museModel],
+    baseUrl: API_BASE_URL,
+    model: MUSE_MODEL,
   });
   if (!client.isConfigured()) return Promise.resolve(classifyByRules(input));
   const prompt = settings[K.classifierPrompt] || DEFAULT_CLASSIFIER_PROMPT;
@@ -205,7 +213,7 @@ function captureActiveTab(): Promise<PendingVerification> {
       const url: string = tab.url;
       const title: string = tab.title || url;
       return Promise.all([
-        storageGet([K.apiKey, K.apiBaseUrl, K.museModel, K.classifierPrompt, K.fallbackFolder]),
+        storageGet([K.apiKey, K.classifierPrompt, K.fallbackFolder]),
         listCategories(),
         findBookmarkByUrl(url),
         getExcerpt(tab),
@@ -319,15 +327,11 @@ function onMessage(
         },
       );
     if (msg.type === 'GET_SETTINGS')
-      return storageGet([
-        K.apiKey,
-        K.apiBaseUrl,
-        K.museModel,
-        K.classifierPrompt,
-        K.fallbackFolder,
-      ]).then((s: StoredSettings) => {
-        sendResponse({ ok: true, settings: s });
-      });
+      return storageGet([K.apiKey, K.classifierPrompt, K.fallbackFolder]).then(
+        (s: StoredSettings) => {
+          sendResponse({ ok: true, settings: s });
+        },
+      );
     if (msg.type === 'SAVE_SETTINGS')
       return storageSet(msg.settings || {}).then(
         () => {
@@ -425,15 +429,15 @@ function onMessage(
     if (msg.type === 'ORGANIZE_PREVIEW') {
       return ensureDefaults()
         .then(() => {
-          return Promise.all([storageGet([K.apiKey, K.apiBaseUrl, K.museModel]), listCategories()]);
+          return Promise.all([storageGet([K.apiKey]), listCategories()]);
         })
         .then((r: [StoredSettings, Category[]]) => {
           const settings = r[0],
             cats = r[1];
           const client = new MuseClient({
             apiKey: settings[K.apiKey],
-            baseUrl: settings[K.apiBaseUrl],
-            model: settings[K.museModel],
+            baseUrl: API_BASE_URL,
+            model: MUSE_MODEL,
           });
           if (!client.isConfigured())
             return sendResponse({ ok: true, plan: planOrganizeFallback(msg.userPrompt) });
@@ -479,16 +483,16 @@ function onMessage(
         },
       );
     if (msg.type === 'TEST_CONNECTION')
-      return storageGet([K.apiKey, K.apiBaseUrl, K.museModel]).then((s: StoredSettings) => {
+      return storageGet([K.apiKey]).then((s: StoredSettings) => {
         const client = new MuseClient({
           apiKey: s[K.apiKey],
-          baseUrl: s[K.apiBaseUrl],
-          model: s[K.museModel],
+          baseUrl: API_BASE_URL,
+          model: MUSE_MODEL,
         });
         if (!client.isConfigured())
           return sendResponse({
             ok: false,
-            error: 'Not configured. Fill key, base URL, and model.',
+            error: 'Not configured. Fill key (base URL and model are set via env at build time).',
           });
         return client.testConnection().then(
           () => {

@@ -4,8 +4,6 @@
 /* Storage keys: literal values double as chrome.storage.local property names. */
 interface StorageKeys {
   readonly apiKey: 'apiKey';
-  readonly apiBaseUrl: 'apiBaseUrl';
-  readonly museModel: 'museModel';
   readonly classifierPrompt: 'classifierPrompt';
   readonly pending: 'pendingVerification';
   readonly fallbackFolder: 'fallbackFolder';
@@ -95,8 +93,6 @@ interface PendingVerification {
 /* chrome.storage.local shape; all fields optional so empty storage is valid. */
 interface StoredSettings {
   apiKey?: string;
-  apiBaseUrl?: string;
-  museModel?: string;
   classifierPrompt?: string;
   fallbackFolder?: string;
   pendingVerification?: PendingVerification | null;

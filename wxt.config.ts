@@ -1,9 +1,39 @@
 // WXT config for Smart Bookmarks: manifest and build settings for the Chrome extension.
+// API base URL and model are build-time env vars
+// (WXT_API_BASE_URL / VITE_API_BASE_URL and WXT_MUSE_MODEL / VITE_MUSE_MODEL);
+// WXT/Vite bakes them into the bundle via import.meta.env at build time.
+// Debugging: `npm run dev` (wxt) starts the Vite dev server with HMR, writes the dev
+// build to `output/chrome-mv3-dev` (load it unpacked in Chrome), and enables Alt+R reload.
+// Debug in Chrome DevTools (chrome://extensions > Inspect views / right-click > Inspect).
 import { defineConfig } from 'wxt';
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
   outDir: 'output',
+  // Show WXT debug logs during dev (overridden by --debug CLI flag).
+  debug: true,
+  // Dev server with hot reload for editing sidepanel/background/options.
+  // Reload the extension without restarting Chrome via Alt+R.
+  dev: {
+    server: {
+      host: 'localhost',
+      port: 3000,
+      origin: 'http://localhost:3000',
+      strictPort: false,
+    },
+    reloadCommand: 'Alt+R',
+  },
+  // Don't auto-launch a separate browser in dev; load `output/chrome-mv3-dev`
+  // as an unpacked extension in your own Chrome instead.
+  webExt: {
+    disabled: true,
+  },
+  // Emit sourcemaps in dev for sidepanel/background stack traces.
+  vite: () => ({
+    build: {
+      sourcemap: true,
+    },
+  }),
   manifest: {
     name: 'Smart Bookmarks',
     version: '0.1.0',

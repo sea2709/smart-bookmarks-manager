@@ -1,11 +1,6 @@
 /* Options-page controller: loads and saves Muse Ember settings. */
 import './style.css';
-import {
-  DEFAULT_API_BASE_URL,
-  DEFAULT_CLASSIFIER_PROMPT,
-  DEFAULT_MODEL,
-  STORAGE_KEYS as K,
-} from '../../lib/defaults';
+import { DEFAULT_CLASSIFIER_PROMPT, STORAGE_KEYS as K } from '../../lib/defaults';
 
 // Shorthand for getElementById; keeps UI wiring terse.
 function $(id: string): HTMLElement {
@@ -33,8 +28,6 @@ function loadSettings(): void {
     .then((r: PanelResponse) => {
       const s = (r && r.settings) || {};
       ($('apiKey') as HTMLInputElement).value = s[K.apiKey] || '';
-      ($('apiBaseUrl') as HTMLInputElement).value = s[K.apiBaseUrl] || DEFAULT_API_BASE_URL;
-      ($('museModel') as HTMLInputElement).value = s[K.museModel] || DEFAULT_MODEL;
       ($('classifierPrompt') as HTMLTextAreaElement).value =
         s[K.classifierPrompt] || DEFAULT_CLASSIFIER_PROMPT;
       $('settingsStatus').textContent =
@@ -52,8 +45,6 @@ function bind(): void {
       type: 'SAVE_SETTINGS',
       settings: {
         [K.apiKey]: ($('apiKey') as HTMLInputElement).value.trim(),
-        [K.apiBaseUrl]: ($('apiBaseUrl') as HTMLInputElement).value.trim(),
-        [K.museModel]: ($('museModel') as HTMLInputElement).value.trim(),
         [K.classifierPrompt]: ($('classifierPrompt') as HTMLTextAreaElement).value,
       },
     }).then((r: PanelResponse) => {

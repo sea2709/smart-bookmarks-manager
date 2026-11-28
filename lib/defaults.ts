@@ -1,16 +1,46 @@
 // Shared defaults and storage keys for background and UI entries.
 // Single source of truth for API defaults and the editable classifier prompt.
+// API base URL and model come from build-time env vars
+// (WXT_API_BASE_URL / VITE_API_BASE_URL and WXT_MUSE_MODEL / VITE_MUSE_MODEL),
+// baked in by WXT/Vite — never from chrome.storage.
+
 export const STORAGE_KEYS: StorageKeys = {
   apiKey: 'apiKey',
-  apiBaseUrl: 'apiBaseUrl',
-  museModel: 'museModel',
   classifierPrompt: 'classifierPrompt',
   pending: 'pendingVerification',
   fallbackFolder: 'fallbackFolder',
 };
 
-export const DEFAULT_API_BASE_URL = 'https://api.muse-ember.example/v1';
-export const DEFAULT_MODEL = 'muse-ember';
+// Read a build-time env var from import.meta.env; returns undefined when unset.
+// WXT/Vite only exposes vars prefixed WXT_ or VITE_, so this stays build-time only.
+function readEnv(name: string): string | undefined {
+  try {
+    const env = (import.meta as any).env as Record<string, string | undefined> | undefined;
+    const v = env ? env[name] : undefined;
+    return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// API base URL from WXT_API_BASE_URL (preferred) or VITE_API_BASE_URL at build time.
+// Falls back to the example endpoint so local dev works without env setup.
+export const API_BASE_URL: string = (
+  readEnv('WXT_API_BASE_URL') ||
+  readEnv('VITE_API_BASE_URL') ||
+  'https://api.meta.ai/v1'
+).replace(/\/$/, '');
+
+// Backwards-compat alias; new code should use API_BASE_URL.
+export const DEFAULT_API_BASE_URL: string = API_BASE_URL;
+
+// Model from WXT_MUSE_MODEL (preferred) or VITE_MUSE_MODEL at build time.
+// Falls back to the default model so local dev works without env setup.
+export const MUSE_MODEL: string =
+  readEnv('WXT_MUSE_MODEL') || readEnv('VITE_MUSE_MODEL') || 'muse-ember-1.0';
+
+// Backwards-compat alias; new code should use MUSE_MODEL.
+export const DEFAULT_MODEL: string = MUSE_MODEL;
 export const FALLBACK_FOLDER = 'Inbox';
 
 // Editable classifier prompt; instructs Muse to create a new category when none fit.
