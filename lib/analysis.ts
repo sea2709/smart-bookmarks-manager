@@ -420,8 +420,10 @@ export function analyzeTree(
   });
   const duplicateGroups = Array.from(dupMap.values()).filter((g) => g.length > 1);
   const duplicateBookmarks = duplicateGroups.reduce((s, g) => s + g.length - 1, 0);
-  // Empty folders: childCount 0
-  const emptyFolders = folders.filter((f) => f.childCount === 0);
+  // Empty folders: childCount 0; sorted by full path so review order is stable and scannable.
+  const emptyFolders = [...folders]
+    .filter((f) => f.childCount === 0)
+    .sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
   // Duplicate folder names (case-insensitive).
   const folderByName = new Map<string, AuditFolderInfo[]>();
   folders.forEach((f) => {
@@ -531,7 +533,8 @@ export function analyzeTree(
       sampleOps: ops.slice(0, 100),
     });
   }
-  // Empty folders
+  // Empty folders: leaf folders with no children (sorted by path above).
+  // Items and ops are aligned (both capped at 100) so preview totals match the review list.
   if (emptyFolders.length) {
     findings.push({
       id: 'empty_folders',
@@ -544,10 +547,11 @@ export function analyzeTree(
         ' with no bookmarks.',
       severity: 'medium',
       count: emptyFolders.length,
-      items: emptyFolders.slice(0, 50).map((f) => ({
+      items: emptyFolders.slice(0, 100).map((f) => ({
         id: f.id,
         title: f.title,
         path: f.path,
+        extra: f.depth > 0 ? 'depth ' + f.depth : '',
       })),
       sampleOps: emptyFolders
         .slice(0, 100)

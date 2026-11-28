@@ -81,6 +81,10 @@ let auditFindingsFilter = '';
 const auditCollapsed = new Set<string>();
 let auditHistoryCache: AuditHistoryEntry[] = [];
 const AUDIT_HISTORY_KEY = 'auditHistory';
+// Empty-folder review state: per-folder exclusions and collapsed list.
+const emptyFolderExcluded = new Set<string>();
+let emptyFolderExpanded = false;
+const EMPTY_PREVIEW_N = 8;
 
 /* ---------- Direct chrome.bookmarks fallback (avoids "unknown message" when background is stale) ---------- */
 
@@ -585,6 +589,7 @@ function closeDeleteDialog(): void {
 }
 
 // Execute the confirmed delete and offer Undo via restoreNode.
+// After a single delete from Browse or Analyze, re-run audit so empty counts stay in sync.
 function confirmDelete(): void {
   const node = pendingDeleteNode;
   const err = $('deleteError') as HTMLElement | null;
@@ -600,11 +605,13 @@ function confirmDelete(): void {
       if (isFolder) expandedFolders.delete(node.id);
       refreshTree();
       refreshCategories();
+      if (hasAuditedOnce) setTimeout(() => handleRunAudit(), 300);
       showToast('Deleted "' + label + '".', () => {
         restoreNode(snapshot, parentId)
           .then(() => {
             refreshTree();
             refreshCategories();
+            if (hasAuditedOnce) setTimeout(() => handleRunAudit(), 300);
           })
           .catch((e: Error) => {
             $('treeError').textContent = e.message;
@@ -1399,7 +1406,29 @@ function displayTitleFor(id: string): string {
   return id;
 }
 
+// Resolve a folder id to its full breadcrumb path for preview/review disambiguation.
+// Title alone collides across buckets/parents; path shows where the folder lives.
+function displayPathFor(id: string): string {
+  if (!id) return '';
+  const f = folderOptions.find((o) => o.id === id);
+  const path = f ? f.path : '';
+  if (path) return path;
+  // Walk the live tree to rebuild the breadcrumb when folderOptions is stale.
+  let best = '';
+  const walk = (n: ChromeBookmarkNode, trail: string[]): void => {
+    if (n.id === id) {
+      best = [...trail, n.title].join(' / ');
+      return;
+    }
+    const next = isFolderNode(n) && n.id !== '0' ? [...trail, n.title] : trail;
+    (n.children || []).forEach((c) => walk(c, next));
+  };
+  (lastTree || []).forEach((n) => walk(n, []));
+  return best || displayTitleFor(id);
+}
+
 // Human-readable label for one chat action shown in the preview list.
+// Delete-folder previews show full path so identical titles in different parents are distinguishable.
 function describeChatOp(op: ChatOp): string {
   if (op.op === 'create_folder') {
     const parent = op.parentId ? displayTitleFor(op.parentId) : '';
@@ -1411,7 +1440,7 @@ function describeChatOp(op: ChatOp): string {
     const dest = (op as { toFolderId?: string; toFolderRef?: string }).toFolderId
       ? displayTitleFor((op as { toFolderId?: string }).toFolderId || '')
       : (op as { toFolderRef?: string }).toFolderRef || 'new folder';
-    return 'Move folder "' + displayTitleFor(op.folderId) + '" into "' + dest + '"';
+    return 'Move folder "' + displayPathFor(op.folderId) + '" into "' + dest + '"';
   }
   if (op.op === 'move_bookmark') {
     const dest = op.toFolderId ? displayTitleFor(op.toFolderId) : op.toFolderRef || 'new folder';
@@ -1437,7 +1466,7 @@ function describeChatOp(op: ChatOp): string {
   if (op.op === 'delete_bookmark')
     return 'Delete bookmark "' + displayTitleFor(op.bookmarkId) + '"';
   if (op.op === 'delete_folder')
-    return 'Delete folder "' + displayTitleFor(op.folderId) + '" (and its contents)';
+    return 'Delete folder "' + displayPathFor(op.folderId) + '" (and its contents)';
   return 'Action';
 }
 
@@ -2334,6 +2363,345 @@ function highlightFinding(kind: string): void {
   });
 }
 
+// Resolve bucket badge for a folder id via top-level occurrence order (first Account, second Device).
+// Used to disambiguate identical paths like "Bookmarks bar / Work" across buckets when bucket is All.
+function getBucketForFolderId(id: string): string {
+  if (!id || !lastTree || !lastTree.length) return '';
+  const root = lastTree[0];
+  const topRaw =
+    root && root.children && root.id === '0'
+      ? root.children
+      : root && root.children
+        ? root.children
+        : lastTree;
+  const titleCount: Record<string, number> = {};
+  let bucket = '';
+  (topRaw || []).forEach((n: ChromeBookmarkNode) => {
+    if (isEmptyMobileFolder(n)) return;
+    const key = (n.title || '').toLowerCase();
+    const occ = titleCount[key] || 0;
+    titleCount[key] = occ + 1;
+    const label = occ === 0 ? 'Account' : 'Device';
+    let foundHere = false;
+    const walk = (x: ChromeBookmarkNode): void => {
+      if (x.id === id) foundHere = true;
+      (x.children || []).forEach(walk);
+    };
+    walk(n);
+    if (foundHere) bucket = label;
+  });
+  // Only badge when both buckets actually exist to avoid noise in single-bucket trees.
+  const hasTwo =
+    (topRaw || []).filter((n) => !isEmptyMobileFolder(n)).length >= 2 &&
+    (() => {
+      const seen = new Set<string>();
+      const counts: Record<string, number> = {};
+      (topRaw || []).forEach((n) => {
+        if (isEmptyMobileFolder(n)) return;
+        const k = (n.title || '').toLowerCase();
+        const c = counts[k] || 0;
+        counts[k] = c + 1;
+        if (c === 1) seen.add(k);
+      });
+      return seen.size > 0;
+    })();
+  return hasTwo ? bucket : '';
+}
+
+// Derive nesting depth from full path breadcrumb (segments minus one, top folder is depth 0).
+// Matches analyzeTree depth so review rows can show depth without a new field.
+function getEmptyFolderDepth(path: string): number {
+  if (!path) return 0;
+  const parts = path
+    .split('/')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return Math.max(0, parts.length - 1);
+}
+
+// Parent path without the last segment; empty for top-level folders.
+function getEmptyFolderParentPath(path: string): string {
+  if (!path) return '';
+  const idx = path.lastIndexOf('/');
+  if (idx === -1) return '';
+  return path.slice(0, idx).trim();
+}
+
+// Find ancestor folder ids for a target folder by walking the live tree.
+// Ancestors are expanded on Locate so the empty folder becomes visible in Browse.
+function findAncestorIds(targetId: string): string[] {
+  let result: string[] = [];
+  const walk = (n: ChromeBookmarkNode, trail: string[]): boolean => {
+    if (n.id === targetId) {
+      result = trail;
+      return true;
+    }
+    const nextTrail = isFolderNode(n) && n.id !== '0' ? [...trail, n.id] : trail;
+    return (n.children || []).some((c) => walk(c, nextTrail));
+  };
+  (lastTree || []).forEach((n) => {
+    if (!result.length) walk(n, []);
+  });
+  return result;
+}
+
+// Scroll Browse to a folder and flash-highlight it after expanding ancestors.
+// Keeps Audit and Browse in sync so users can visually verify emptiness before deleting.
+function locateFolderInBrowse(id: string): void {
+  const ancestors = findAncestorIds(id);
+  ancestors.forEach((aid) => expandedFolders.add(aid));
+  // Open detail sections so the tree is visible then re-render.
+  const browse = document.querySelector('#browseSection') as HTMLDetailsElement | null;
+  if (browse) browse.open = true;
+  const auditD = document.querySelector('#auditSection') as HTMLDetailsElement | null;
+  if (auditD) auditD.open = true;
+  renderBookmarkTree();
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`[data-tree-id="${CSS.escape(id)}"]`) as HTMLElement | null;
+    if (!el) {
+      // Fallback: expand all to retry for deeply nested or stale audit ids.
+      expandAllFolders();
+      setTimeout(() => {
+        const retry = document.querySelector(
+          `[data-tree-id="${CSS.escape(id)}"]`,
+        ) as HTMLElement | null;
+        if (retry) {
+          retry.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          retry.classList.add('is-locate-highlight');
+          setTimeout(() => retry.classList.remove('is-locate-highlight'), 1800);
+          retry.focus({ preventScroll: true });
+        }
+      }, 150);
+      return;
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('is-locate-highlight');
+    setTimeout(() => el.classList.remove('is-locate-highlight'), 1800);
+    el.focus({ preventScroll: true });
+  });
+}
+
+// Prune exclusions that no longer match the current finding (new audit or bucket switch).
+function pruneEmptyExcluded(f: AuditFinding): void {
+  const valid = new Set((f.items || []).map((it) => it.id));
+  Array.from(emptyFolderExcluded).forEach((id) => {
+    if (!valid.has(id)) emptyFolderExcluded.delete(id);
+  });
+}
+
+// Append interactive review controls for the Empty folders finding.
+// Title-only list hid location, so each row shows full path/bucket/depth + per-folder checkbox,
+// select-all/clear, show-more/less, and Locate/Delete actions.
+// Per-folder exclusion lets users keep placeholders while bulk-deleting the rest.
+function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): void {
+  const kind = finding.kind;
+  pruneEmptyExcluded(finding);
+  // Helper paragraph so users know unticking keeps a folder as a placeholder.
+  const hint = document.createElement('div');
+  hint.className = 'empty-hint muted';
+  hint.textContent =
+    'Untick folders you want to keep (e.g. placeholders). Locate opens Browse to verify.';
+  body.appendChild(hint);
+  // Controls row: bulk buttons + count (no local filter).
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Select all empty folders for deletion';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all empty folders from cleanup';
+  const toggleList = document.createElement('button');
+  toggleList.type = 'button';
+  toggleList.className = 'toolbar-btn empty-toggle-list';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(toggleList);
+  body.appendChild(controls);
+  const list = document.createElement('div');
+  list.className = 'empty-list';
+  // Expanded list scrolls taller; collapsed stays compact.
+  list.classList.toggle('is-expanded', emptyFolderExpanded);
+  body.appendChild(list);
+  // Render rows for current expanded state (path-sorted by analysis).
+  function renderList(): void {
+    const all = finding.items || [];
+    list.innerHTML = '';
+    // Update header count: effective selection vs total.
+    const effectiveSelected = auditSelectedKinds.has(kind)
+      ? all.filter((it) => !emptyFolderExcluded.has(it.id)).length
+      : 0;
+    countEl.textContent = effectiveSelected + ' of ' + finding.count + ' selected';
+    toggleList.textContent = emptyFolderExpanded ? 'Show less' : 'Show all ' + all.length;
+    toggleList.title = emptyFolderExpanded ? 'Collapse list' : 'Expand to show all folders';
+    list.classList.toggle('is-expanded', emptyFolderExpanded);
+    if (all.length === 0) {
+      const none = document.createElement('div');
+      none.className = 'muted empty-none';
+      none.textContent = 'No empty folders.';
+      list.appendChild(none);
+      return;
+    }
+    const limit = emptyFolderExpanded ? all.length : Math.min(EMPTY_PREVIEW_N, all.length);
+    const slice = all.slice(0, limit);
+    slice.forEach((it) => {
+      const isExcluded = emptyFolderExcluded.has(it.id);
+      const isDisabled = !auditSelectedKinds.has(kind);
+      const row = document.createElement('div');
+      row.className =
+        'empty-row' + (isExcluded ? ' is-excluded' : '') + (isDisabled ? ' is-disabled' : '');
+      row.dataset.id = it.id;
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'empty-check';
+      chk.checked = !isExcluded;
+      chk.disabled = isDisabled;
+      chk.setAttribute('aria-label', 'Include ' + (it.title || 'folder') + ' in cleanup');
+      chk.title = 'Untick to keep this empty folder as a placeholder';
+      chk.addEventListener('change', () => {
+        if (chk.checked) emptyFolderExcluded.delete(it.id);
+        else emptyFolderExcluded.add(it.id);
+        row.classList.toggle('is-excluded', !chk.checked);
+        refreshLocalCleanupPreview();
+        // Update count without re-rendering rows (keeps scroll).
+        const eff = auditSelectedKinds.has(kind)
+          ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length
+          : 0;
+        countEl.textContent = eff + ' of ' + finding.count + ' selected';
+      });
+      const icon = document.createElement('span');
+      icon.className = 'empty-icon';
+      icon.textContent = '📁';
+      icon.setAttribute('aria-hidden', 'true');
+      const main = document.createElement('div');
+      main.className = 'empty-main';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'empty-title-row';
+      const title = document.createElement('span');
+      title.className = 'empty-title';
+      title.textContent = it.title || '(untitled folder)';
+      title.title = it.title || '';
+      titleRow.appendChild(title);
+      const depth = getEmptyFolderDepth(it.path || '');
+      if (depth > 0 || it.extra) {
+        const depthBadge = document.createElement('span');
+        depthBadge.className = 'empty-depth muted';
+        depthBadge.textContent = it.extra || 'depth ' + depth;
+        titleRow.appendChild(depthBadge);
+      }
+      const bucket = getBucketForFolderId(it.id);
+      if (bucket) {
+        const b = document.createElement('span');
+        b.className = 'empty-bucket';
+        b.textContent = bucket;
+        b.title =
+          bucket === 'Account' ? 'In my Google account (synced)' : 'Only on this device (local)';
+        titleRow.appendChild(b);
+      }
+      main.appendChild(titleRow);
+      const path = document.createElement('div');
+      path.className = 'empty-path muted';
+      path.textContent = it.path || it.title || it.id;
+      path.title = it.path || '';
+      main.appendChild(path);
+      const parentPath = getEmptyFolderParentPath(it.path || '');
+      if (parentPath) {
+        const parent = document.createElement('div');
+        parent.className = 'empty-parent muted';
+        parent.textContent = '↳ ' + parentPath;
+        parent.title = parentPath;
+        main.appendChild(parent);
+      }
+      const acts = document.createElement('span');
+      acts.className = 'empty-actions';
+      const locate = document.createElement('button');
+      locate.type = 'button';
+      locate.className = 'mini-btn';
+      locate.textContent = 'Locate';
+      locate.title = 'Show this folder in Browse bookmarks';
+      locate.setAttribute('aria-label', 'Locate ' + (it.title || 'folder') + ' in Browse');
+      locate.addEventListener('click', (e) => {
+        e.stopPropagation();
+        locateFolderInBrowse(it.id);
+      });
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'mini-btn danger';
+      del.textContent = 'Delete';
+      del.title = 'Delete this empty folder now (Undo via toast)';
+      del.setAttribute('aria-label', 'Delete folder ' + (it.title || ''));
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const node = findNode(lastTree, it.id);
+        if (node) {
+          openDeleteDialog(node, true);
+        } else {
+          // Stale audit id — fallback to direct delete then refresh.
+          deleteFolder(it.id)
+            .then(() => {
+              refreshTree();
+              if (hasAuditedOnce) handleRunAudit();
+            })
+            .catch((err: Error) => {
+              const el = $('auditError') as HTMLElement | null;
+              if (el) el.textContent = err.message;
+            });
+        }
+      });
+      acts.appendChild(locate);
+      acts.appendChild(del);
+      row.appendChild(chk);
+      row.appendChild(icon);
+      row.appendChild(main);
+      row.appendChild(acts);
+      row.addEventListener('click', (ev) => {
+        // Clicking row (not controls) toggles checkbox for quick scanning.
+        if ((ev.target as HTMLElement).closest('button, input, a')) return;
+        chk.checked = !chk.checked;
+        chk.dispatchEvent(new Event('change'));
+      });
+      list.appendChild(row);
+    });
+    if (!emptyFolderExpanded && all.length > EMPTY_PREVIEW_N) {
+      const more = document.createElement('div');
+      more.className = 'empty-more muted';
+      more.textContent = '+ ' + (all.length - limit) + ' more hidden — use “Show all” above';
+      list.appendChild(more);
+    }
+  }
+  selectAll.addEventListener('click', () => {
+    emptyFolderExcluded.clear();
+    // Ensure master is checked so Select all takes effect.
+    if (!auditSelectedKinds.has(kind)) {
+      auditSelectedKinds.add(kind);
+      const master = body
+        .closest('.finding')
+        ?.querySelector('.finding-check') as HTMLInputElement | null;
+      if (master) master.checked = true;
+    }
+    renderList();
+    refreshLocalCleanupPreview();
+  });
+  clearAll.addEventListener('click', () => {
+    (finding.items || []).forEach((it) => emptyFolderExcluded.add(it.id));
+    renderList();
+    refreshLocalCleanupPreview();
+  });
+  toggleList.addEventListener('click', () => {
+    emptyFolderExpanded = !emptyFolderExpanded;
+    renderList();
+  });
+  renderList();
+}
+
 // Render a healthy empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
@@ -2600,6 +2968,26 @@ function renderFindings(audit: BookmarkAudit): void {
     chk.addEventListener('change', () => {
       if (chk.checked) auditSelectedKinds.add(f.kind);
       else auditSelectedKinds.delete(f.kind);
+      // Sync per-folder checkboxes so unchecking the card disables row-level controls.
+      if (f.kind === 'empty_folders') {
+        const cardEl = chk.closest('.finding') as HTMLElement | null;
+        const rows = cardEl
+          ? (cardEl.querySelectorAll('.empty-row') as NodeListOf<HTMLElement>)
+          : [];
+        rows.forEach((r) => {
+          const cb = r.querySelector('.empty-check') as HTMLInputElement | null;
+          if (cb) cb.disabled = !chk.checked;
+          r.classList.toggle('is-disabled', !chk.checked);
+        });
+        // Refresh count text inside empty controls without rebuilding the list.
+        const countInEmpty = cardEl?.querySelector('.empty-count') as HTMLElement | null;
+        if (countInEmpty) {
+          const eff = chk.checked
+            ? (f.items || []).filter((it) => !emptyFolderExcluded.has(it.id)).length
+            : 0;
+          countInEmpty.textContent = eff + ' of ' + f.count + ' selected';
+        }
+      }
       refreshLocalCleanupPreview();
       if (countEl)
         countEl.textContent =
@@ -2652,7 +3040,11 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    if (f.items && f.items.length) {
+    // Empty folders get an interactive review list (path/bucket/depth + per-folder checkboxes)
+    // instead of the truncated title-only bullet list used by other findings.
+    if (f.kind === 'empty_folders') {
+      appendEmptyFolderControls(body, f);
+    } else if (f.items && f.items.length) {
       const ul = document.createElement('ul');
       ul.className = 'finding-items';
       f.items.slice(0, 20).forEach((it) => {
@@ -2807,6 +3199,7 @@ function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
 }
 
 // Rebuild a local cleanup preview from the current checkbox selection.
+// Empty-folders ops are filtered through per-folder exclusions so unticked placeholders are kept.
 function refreshLocalCleanupPreview(): void {
   if (!lastAudit) return;
   const allChecked = (lastAudit.findings || []).filter((f) => auditSelectedKinds.has(f.kind));
@@ -2821,6 +3214,14 @@ function refreshLocalCleanupPreview(): void {
   const ops: ChatOp[] = [];
   selected.forEach((f) => {
     (f.sampleOps || []).forEach((op) => {
+      // Empty-folder exclusions came from per-row unticks in the review list.
+      if (
+        f.kind === 'empty_folders' &&
+        op.op === 'delete_folder' &&
+        emptyFolderExcluded.has(op.folderId)
+      ) {
+        return;
+      }
       const sig = JSON.stringify(op);
       if (!seen.has(sig)) {
         seen.add(sig);
