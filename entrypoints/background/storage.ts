@@ -11,19 +11,8 @@ export function storageSet(obj: Record<string, unknown>): Promise<void> {
   return chrome.storage.local.set(obj);
 }
 
-// Remove legacy apiBaseUrl/museModel left by older versions; they now live in build-time env vars.
-// chrome.storage.local.remove deletes keys without touching other settings.
-export function cleanupLegacyEnvSettings(): void {
-  try {
-    chrome.storage.local.remove(['apiBaseUrl', 'museModel']);
-  } catch {
-    /* ignore: keys may not exist on fresh installs */
-  }
-}
-
 // Seed missing settings from defaults so first run works without manual setup.
 export function ensureDefaults(): Promise<Record<string, string>> {
-  cleanupLegacyEnvSettings();
   return storageGet([K.classifierPrompt, K.fallbackFolder]).then((s: StoredSettings) => {
     const next: Record<string, string> = {};
     if (!s[K.classifierPrompt]) next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
