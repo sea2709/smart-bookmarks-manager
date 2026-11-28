@@ -168,9 +168,13 @@ button:disabled {
 .muted {
   color: #5f6368;
 }
+/* Error text: collapsed when empty so no blank space reserves room below the tree. */
 .error {
   color: #b3261e;
-  min-height: 1.2em;
+  margin: 0;
+}
+.error:empty {
+  display: none;
 }
 .cats {
   margin: 0;
