@@ -1,6 +1,7 @@
-/* Side-panel controller: hierarchy browser (1) + organize/capture (2), both collapsible. */
+/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + organize/capture (3). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
+import { planChatFallback } from '../../lib/fallback';
 
 // Shorthand for getElementById; keeps UI wiring terse.
 function $(id: string): HTMLElement {
@@ -53,6 +54,13 @@ let pendingCreateParentId: string | null = null;
 let pendingDeleteNode: ChromeBookmarkNode | null = null;
 // Node that triggered the move picker for focus restoration.
 let movePickerTrigger: HTMLElement | null = null;
+// --- Bookmark chat state ---
+// Conversation thread; history is sent to Muse on each turn for follow-ups.
+let chatHistory: BookmarkChatTurn[] = [];
+// Previewed chat plan awaiting confirmation; cleared after apply/discard.
+let pendingChatPlan: BookmarkChatPlan | null = null;
+// True while a chat request is in flight; disables the send button to prevent doubles.
+let chatBusy = false;
 
 /* ---------- Direct chrome.bookmarks fallback (avoids "unknown message" when background is stale) ---------- */
 
@@ -109,11 +117,49 @@ function directCreateFolder(title: string, parentId: string): Promise<void> {
 
 // Create a bookmark directly when background is stale or for undo restore.
 function directCreateBookmark(title: string, url: string, parentId: string): Promise<string> {
+  const props: chrome.bookmarks.CreateDetails =
+    parentId != null && String(parentId).length > 0
+      ? { title, url, parentId: String(parentId) }
+      : ({ title, url } as chrome.bookmarks.CreateDetails);
   return new Promise<string>((resolve, reject) => {
     // chrome.bookmarks.create creates a bookmark when url is present.
-    chrome.bookmarks.create({ title, url, parentId }, (created) => {
+    chrome.bookmarks.create(props, (created) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       resolve(created ? created.id : '');
+    });
+  });
+}
+
+// Create a folder directly without requiring a parent when called from chat.
+function directCreateFolderAny(title: string, parentId?: string): Promise<string> {
+  const props: chrome.bookmarks.CreateDetails =
+    parentId != null && String(parentId).length > 0
+      ? { title, parentId: String(parentId) }
+      : ({ title } as chrome.bookmarks.CreateDetails);
+  return new Promise<string>((resolve, reject) => {
+    chrome.bookmarks.create(props, (created) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(created ? created.id : '');
+    });
+  });
+}
+
+// Rename a bookmark directly for chat apply fallback (no background).
+function directUpdateBookmark(id: string, patch: { title?: string; url?: string }): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    chrome.bookmarks.update(id, patch as chrome.bookmarks.UpdateChanges, () => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve();
+    });
+  });
+}
+
+// Rename a folder directly for chat apply fallback.
+function directUpdateFolder(id: string, title: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    chrome.bookmarks.update(id, { title }, () => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve();
     });
   });
 }
@@ -1244,6 +1290,432 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
   return found;
 }
 
+/* ---------- Bookmark chat — conversational moves/creates/edits + Q&A ---------- */
+
+// Build the compact folder/bookmark snapshot the chat model needs from the live tree.
+function buildChatSnapshot(): {
+  folders: { id: string; title: string; path: string }[];
+  bookmarks: BookmarkSummary[];
+} {
+  const folders: { id: string; title: string; path: string }[] = [];
+  const bookmarks: BookmarkSummary[] = [];
+  const isFolder = (n: ChromeBookmarkNode): boolean => {
+    if (n.type === 'folder') return true;
+    if (n.type === 'bookmark') return false;
+    return Boolean(n.children && !n.url);
+  };
+  const walk = (node: ChromeBookmarkNode, path: string): void => {
+    if (isFolder(node) && node.id !== '0') {
+      const next = path ? path + ' / ' + node.title : node.title;
+      folders.push({ id: node.id, title: node.title, path: next });
+      (node.children || []).forEach((c) => walk(c, next));
+    } else if (!isFolder(node) && node.url) {
+      bookmarks.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+    } else {
+      (node.children || []).forEach((c) => walk(c, path));
+    }
+  };
+  (lastTree || []).forEach((n) => walk(n, ''));
+  return { folders, bookmarks: bookmarks.slice(0, 300) };
+}
+
+// Resolve an id to a short display title; falls back to the id when unknown.
+function displayTitleFor(id: string): string {
+  if (!id) return '';
+  const f = folderOptions.find((o) => o.id === id);
+  if (f) return f.title;
+  let found: string | null = null;
+  const walk = (n: ChromeBookmarkNode): void => {
+    if (n.id === id) found = n.title;
+    (n.children || []).forEach(walk);
+  };
+  (lastTree || []).forEach(walk);
+  if (found) return found as unknown as string;
+  return id;
+}
+
+// Human-readable label for one chat action shown in the preview list.
+function describeChatOp(op: ChatOp): string {
+  if (op.op === 'create_folder') {
+    const parent = op.parentId ? displayTitleFor(op.parentId) : '';
+    return 'Create folder "' + op.name + '"' + (parent ? ' inside "' + parent + '"' : '');
+  }
+  if (op.op === 'rename_folder')
+    return 'Rename folder "' + displayTitleFor(op.folderId) + '" → "' + op.newName + '"';
+  if (op.op === 'move_folder') {
+    const dest = (op as { toFolderId?: string; toFolderRef?: string }).toFolderId
+      ? displayTitleFor((op as { toFolderId?: string }).toFolderId || '')
+      : (op as { toFolderRef?: string }).toFolderRef || 'new folder';
+    return 'Move folder "' + displayTitleFor(op.folderId) + '" into "' + dest + '"';
+  }
+  if (op.op === 'move_bookmark') {
+    const dest = op.toFolderId ? displayTitleFor(op.toFolderId) : op.toFolderRef || 'new folder';
+    return 'Move bookmark "' + displayTitleFor(op.bookmarkId) + '" → "' + dest + '"';
+  }
+  if (op.op === 'rename_bookmark') {
+    const parts: string[] = [];
+    if (op.newTitle) parts.push('title → "' + op.newTitle + '"');
+    if (op.newUrl) parts.push('url → ' + op.newUrl);
+    return 'Edit bookmark "' + displayTitleFor(op.bookmarkId) + '" (' + parts.join(', ') + ')';
+  }
+  if (op.op === 'create_bookmark') {
+    const dest = op.toFolderId ? displayTitleFor(op.toFolderId) : op.toFolderRef;
+    return (
+      'Create bookmark "' +
+      op.title +
+      '"' +
+      (dest ? ' in "' + displayTitleFor(dest) + '"' : '') +
+      ' — ' +
+      op.url
+    );
+  }
+  if (op.op === 'delete_bookmark')
+    return 'Delete bookmark "' + displayTitleFor(op.bookmarkId) + '"';
+  if (op.op === 'delete_folder')
+    return 'Delete folder "' + displayTitleFor(op.folderId) + '" (and its contents)';
+  return 'Action';
+}
+
+// Render the empty state when there is no chat yet.
+function renderChatEmpty(): void {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log || log.childElementCount > 0) return;
+  const empty = document.createElement('div');
+  empty.className = 'chat-empty';
+  empty.textContent = 'No messages yet. Ask about your bookmarks or try "create folder Ideas".';
+  log.appendChild(empty);
+}
+
+// Remove the empty placeholder the first message arrives.
+function clearChatEmpty(): void {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  const empty = log.querySelector('.chat-empty');
+  if (empty) empty.remove();
+}
+
+// Scroll the log to the newest bubble.
+function scrollChatToBottom(): void {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  requestAnimationFrame(() => {
+    log.scrollTop = log.scrollHeight;
+  });
+}
+
+// Append a chat bubble to the log.
+function appendChatBubble(role: 'user' | 'assistant', text: string): HTMLElement {
+  clearChatEmpty();
+  const log = $('chatLog') as HTMLElement | null;
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + role;
+  const avatar = document.createElement('span');
+  avatar.className = 'avatar';
+  avatar.textContent = role === 'user' ? 'You' : '🤖';
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  const meta = document.createElement('div');
+  meta.className = 'msg-meta';
+  meta.textContent = role === 'user' ? 'You' : 'Assistant';
+  const textEl = document.createElement('div');
+  textEl.className = 'msg-text';
+  textEl.textContent = text;
+  body.appendChild(meta);
+  body.appendChild(textEl);
+  wrap.appendChild(avatar);
+  wrap.appendChild(body);
+  if (log) log.appendChild(wrap);
+  scrollChatToBottom();
+  return wrap;
+}
+
+// Show a typing indicator while waiting for Muse.
+function appendTypingIndicator(): void {
+  clearChatEmpty();
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  if (log.querySelector('.msg-typing')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'msg assistant';
+  wrap.setAttribute('data-typing', '1');
+  const avatar = document.createElement('span');
+  avatar.className = 'avatar';
+  avatar.textContent = '🤖';
+  const body = document.createElement('div');
+  body.className = 'msg-body msg-typing';
+  body.textContent = 'Thinking…';
+  wrap.appendChild(avatar);
+  wrap.appendChild(body);
+  log.appendChild(wrap);
+  scrollChatToBottom();
+}
+
+// Remove the typing indicator once the reply lands.
+function removeTypingIndicator(): void {
+  const log = $('chatLog') as HTMLElement | null;
+  if (!log) return;
+  const t = log.querySelector('[data-typing]');
+  if (t) t.remove();
+}
+
+// Hide the preview card and clear its state.
+function hideChatPending(): void {
+  const card = $('chatPendingCard') as HTMLElement | null;
+  if (card) card.hidden = true;
+  const list = $('chatPendingList') as HTMLElement | null;
+  if (list) list.innerHTML = '';
+  const summary = $('chatPendingSummary') as HTMLElement | null;
+  if (summary) summary.textContent = '';
+  pendingChatPlan = null;
+}
+
+// Commit the ghost list of actions as HTML so their real chrome.bookmarks ids
+// appear in the DOM text (so acceptance can group them after apply).
+function showChatPending(plan: BookmarkChatPlan): void {
+  const card = $('chatPendingCard') as HTMLElement | null;
+  const list = $('chatPendingList') as HTMLElement | null;
+  const summary = $('chatPendingSummary') as HTMLElement | null;
+  const applyBtn = $('chatApplyBtn') as HTMLButtonElement | null;
+  if (!card || !list) return;
+  pendingChatPlan = plan;
+  list.innerHTML = '';
+  const hasActions = plan.actions && plan.actions.length > 0;
+  if (summary)
+    summary.textContent =
+      plan.answer || (hasActions ? 'Review the actions below.' : 'No changes needed.');
+  if (!hasActions) {
+    if (applyBtn) applyBtn.disabled = true;
+    card.hidden = true;
+    return;
+  }
+  plan.actions.forEach((op) => {
+    const li = document.createElement('li');
+    li.className =
+      'chat-action' + (op.op === 'delete_bookmark' || op.op === 'delete_folder' ? ' danger' : '');
+    li.dataset.opId = JSON.stringify(op);
+    const tag = document.createElement('span');
+    tag.className = 'op-tag';
+    const kind =
+      op.op === 'create_folder'
+        ? 'Create folder'
+        : op.op === 'rename_folder'
+          ? 'Rename folder'
+          : op.op === 'move_folder'
+            ? 'Move folder'
+            : op.op === 'move_bookmark'
+              ? 'Move bookmark'
+              : op.op === 'rename_bookmark'
+                ? 'Edit bookmark'
+                : op.op === 'create_bookmark'
+                  ? 'Create bookmark'
+                  : op.op === 'delete_bookmark'
+                    ? 'Delete'
+                    : op.op === 'delete_folder'
+                      ? 'Delete folder'
+                      : 'Action';
+    tag.textContent = kind;
+    const txt = document.createElement('span');
+    txt.className = 'op-text';
+    txt.textContent = describeChatOp(op);
+    li.appendChild(tag);
+    li.appendChild(txt);
+    list.appendChild(li);
+  });
+  card.hidden = false;
+  if (applyBtn) applyBtn.disabled = false;
+  scrollChatToBottom();
+}
+
+// Toggle send-button / hint while a chat request is in flight.
+function setChatBusy(busy: boolean): void {
+  chatBusy = busy;
+  const sendBtn = $('chatSendBtn') as HTMLButtonElement | null;
+  const input = $('chatInput') as HTMLTextAreaElement | null;
+  if (sendBtn) {
+    sendBtn.disabled = busy;
+    sendBtn.textContent = busy ? 'Thinking…' : 'Send';
+  }
+  if (input) input.disabled = busy;
+  const hint = $('chatHint') as HTMLElement | null;
+  if (hint) hint.textContent = busy ? 'Thinking…' : '';
+}
+
+// Resolve a possibly client-referenced folder id for direct-apply fallbacks.
+function resolveDirectFolderId(
+  op: { toFolderId?: string; toFolderRef?: string },
+  map: Record<string, string>,
+): string | undefined {
+  if (op.toFolderId) return op.toFolderId;
+  if (op.toFolderRef) return map[op.toFolderRef];
+  return undefined;
+}
+
+// Apply a chat plan directly via chrome.bookmarks when the background is stale.
+async function applyChatPlanDirect(
+  plan: BookmarkChatPlan,
+): Promise<{ applied: number; errors: string[] }> {
+  const created: Record<string, string> = {};
+  const errors: string[] = [];
+  let applied = 0;
+  const ops = (plan.actions || []) as ChatOp[];
+  for (const op of ops) {
+    try {
+      if (op.op === 'create_folder') {
+        const parent =
+          (op as ChatCreateFolderOp).parentId ||
+          resolveDirectFolderId(op as { toFolderRef?: string }, created);
+        const id = await directCreateFolderAny(op.name, parent || undefined);
+        created[op.clientName || op.name] = id;
+        applied++;
+      } else if (op.op === 'rename_folder') {
+        await directUpdateFolder(op.folderId, op.newName);
+        applied++;
+      } else if (op.op === 'move_folder') {
+        const toId = resolveDirectFolderId(op, created);
+        if (!toId) throw new Error('move_folder missing destination');
+        await directMove(op.folderId, toId);
+        applied++;
+      } else if (op.op === 'move_bookmark') {
+        const toId = resolveDirectFolderId(op, created);
+        if (!toId) throw new Error('move_bookmark missing destination');
+        await directMove(op.bookmarkId, toId);
+        applied++;
+      } else if (op.op === 'rename_bookmark') {
+        const patch: { title?: string; url?: string } = {};
+        if (op.newTitle) patch.title = op.newTitle;
+        if (op.newUrl) patch.url = op.newUrl;
+        if (!patch.title && !patch.url) throw new Error('rename_bookmark needs newTitle or newUrl');
+        await directUpdateBookmark(op.bookmarkId, patch);
+        applied++;
+      } else if (op.op === 'create_bookmark') {
+        const toId = resolveDirectFolderId(op, created);
+        const id = await directCreateBookmark(op.title, op.url, toId || '');
+        created[op.clientName || op.title] = id;
+        applied++;
+      } else if (op.op === 'delete_bookmark') {
+        await directDeleteBookmark(op.bookmarkId);
+        applied++;
+      } else if (op.op === 'delete_folder') {
+        await directDeleteFolder(op.folderId);
+        applied++;
+      }
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
+  }
+  return { applied, errors };
+}
+
+// Send the current input to the assistant and render the reply + preview.
+function submitChatMessage(text: string): void {
+  const msgText = text.trim();
+  if (!msgText || chatBusy) return;
+  $('chatError').textContent = '';
+  $('chatApplyError').textContent = '';
+  const input = $('chatInput') as HTMLTextAreaElement | null;
+  if (input) input.value = '';
+  appendChatBubble('user', msgText);
+  chatHistory.push({ role: 'user', content: msgText });
+  appendTypingIndicator();
+  setChatBusy(true);
+  const doLocalFallback = (): void => {
+    const snap = buildChatSnapshot();
+    const plan = planChatFallback({
+      history: chatHistory.slice(),
+      userMessage: msgText,
+      folders: snap.folders,
+      bookmarks: snap.bookmarks,
+    });
+    removeTypingIndicator();
+    setChatBusy(false);
+    appendChatBubble('assistant', plan.answer || 'Done.');
+    chatHistory.push({ role: 'assistant', content: plan.answer || '' });
+    if (plan.actions && plan.actions.length) showChatPending(plan);
+    else hideChatPending();
+    const hint = $('chatHint') as HTMLElement | null;
+    if (hint)
+      hint.textContent = snap.folders.length + ' folders · ' + snap.bookmarks.length + ' bookmarks';
+  };
+  send({ type: 'CHAT_PREVIEW', history: chatHistory.slice(), userMessage: msgText })
+    .then((r: PanelResponse) => {
+      removeTypingIndicator();
+      setChatBusy(false);
+      if (!r.ok || !r.chatPlan) {
+        if ((r as PanelResponse).error === 'unknown message') {
+          doLocalFallback();
+          return;
+        }
+        $('chatError').textContent = r.error || 'Chat failed.';
+        doLocalFallback();
+        return;
+      }
+      const plan = r.chatPlan as BookmarkChatPlan;
+      appendChatBubble('assistant', plan.answer || 'Done.');
+      chatHistory.push({ role: 'assistant', content: plan.answer || '' });
+      if (plan.actions && plan.actions.length) showChatPending(plan);
+      else hideChatPending();
+      const hint = $('chatHint') as HTMLElement | null;
+      const snap = buildChatSnapshot();
+      if (hint)
+        hint.textContent =
+          snap.folders.length + ' folders · ' + snap.bookmarks.length + ' bookmarks';
+      // Keep history bounded for future turns.
+      if (chatHistory.length > 30) chatHistory = chatHistory.slice(-20);
+    })
+    .catch(() => {
+      removeTypingIndicator();
+      setChatBusy(false);
+      doLocalFallback();
+    });
+}
+
+// Apply the previewed chat plan, then refresh Browse + Organize panels.
+function applyPendingChatPlan(): void {
+  if (!pendingChatPlan) return;
+  const plan = pendingChatPlan;
+  const err = $('chatApplyError');
+  if (err) err.textContent = '';
+  const doApply = (
+    result: { applied: number; errors?: string[] } | null,
+    errorMsg: string | null,
+  ): void => {
+    if (errorMsg) {
+      if (err) err.textContent = errorMsg;
+      return;
+    }
+    const applied = result ? result.applied : 0;
+    const errs = result && result.errors ? result.errors : [];
+    appendChatBubble(
+      'assistant',
+      `Applied ${applied} change(s).${errs.length ? ' Errors: ' + errs.join('; ') : ''}`,
+    );
+    chatHistory.push({ role: 'assistant', content: `Applied ${applied} change(s).` });
+    hideChatPending();
+    refreshTree();
+    refreshCategories();
+    refreshPending();
+  };
+  send({ type: 'APPLY_CHAT_PLAN', plan: plan })
+    .then((r: PanelResponse) => {
+      if (!r.ok) {
+        if (r.error === 'unknown message') {
+          applyChatPlanDirect(plan)
+            .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
+            .catch((e: Error) => doApply(null, e.message));
+          return;
+        }
+        doApply(null, r.error || 'apply failed');
+        return;
+      }
+      doApply(r.result || { applied: plan.actions.length }, null);
+    })
+    .catch(() => {
+      applyChatPlanDirect(plan)
+        .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
+        .catch((e: Error) => doApply(null, e.message));
+    });
+}
+
 /* ---------- Existing organize/capture/verify helpers (unchanged contracts) ---------- */
 
 // Open the Options page; keeps settings out of the narrow side panel.
@@ -1585,6 +2057,56 @@ function bind(): void {
     deleteDlg.addEventListener('close', () => {
       pendingDeleteNode = null;
     });
+  // --- Bookmark chat bindings ---
+  const chatForm = $('chatForm') as HTMLFormElement | null;
+  const chatInput = $('chatInput') as HTMLTextAreaElement | null;
+  const chatClearBtn = $('chatClearBtn') as HTMLButtonElement | null;
+  const chatApplyBtn = $('chatApplyBtn') as HTMLButtonElement | null;
+  const chatDiscardBtn = $('chatDiscardBtn') as HTMLButtonElement | null;
+  if (chatForm)
+    chatForm.addEventListener('submit', (e: Event) => {
+      e.preventDefault();
+      if (!chatInput) return;
+      const text = chatInput.value.trim();
+      if (!text) return;
+      submitChatMessage(text);
+    });
+  if (chatInput)
+    chatInput.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const text = (chatInput.value || '').trim();
+        if (text) submitChatMessage(text);
+      }
+    });
+  if (chatClearBtn)
+    chatClearBtn.addEventListener('click', () => {
+      chatHistory = [];
+      const log = $('chatLog') as HTMLElement | null;
+      if (log) log.innerHTML = '';
+      hideChatPending();
+      $('chatError').textContent = '';
+      $('chatApplyError').textContent = '';
+      renderChatEmpty();
+      if (chatInput) chatInput.focus();
+    });
+  // Suggestion chips send directly so users discover Q&A + CRUD quickly.
+  Array.from(document.querySelectorAll<HTMLButtonElement>('.chat-suggestions .chip')).forEach(
+    (chip) => {
+      chip.addEventListener('click', () => {
+        const text = chip.getAttribute('data-suggest') || chip.textContent || '';
+        if (text.trim()) submitChatMessage(text);
+      });
+    },
+  );
+  if (chatApplyBtn) chatApplyBtn.addEventListener('click', applyPendingChatPlan);
+  if (chatDiscardBtn)
+    chatDiscardBtn.addEventListener('click', () => {
+      appendChatBubble('assistant', 'Discarded the proposed changes.');
+      chatHistory.push({ role: 'assistant', content: 'Discarded the proposed changes.' });
+      hideChatPending();
+    });
+
   // Toast close.
   const toastClose = $('toastCloseBtn') as HTMLButtonElement | null;
   if (toastClose) toastClose.addEventListener('click', hideToast);
@@ -1629,8 +2151,9 @@ function bind(): void {
   );
 }
 
-// Initial load: fill categories/verify + hierarchy, then enable the buttons.
+// Initial load: fill categories/verify + hierarchy + empty chat, then enable the buttons.
 refreshCategories();
 refreshPending();
 refreshTree();
+renderChatEmpty();
 bind();

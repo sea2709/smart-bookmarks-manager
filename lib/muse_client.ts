@@ -122,6 +122,98 @@ export class MuseClient {
     });
   }
 
+  // Chat with the bookmark tree — answers questions and proposes CRUD actions in one JSON reply.
+  // The model sees a compact folder list plus bookmark summaries and the last few turns.
+  planChat(input: PlanChatInput): Promise<BookmarkChatPlan> {
+    const historyText = (input.history || [])
+      .slice(-6)
+      .map((t: BookmarkChatTurn) => t.role + ': ' + t.content)
+      .join('\n');
+    const user = [
+      'Recent chat history (last turns):',
+      historyText || '(none)',
+      'Current user message: ' + input.userMessage,
+      'Folders (id, title, path): ' + JSON.stringify((input.folders || []).slice(0, 300)),
+      'Bookmarks (id, title, url, parentId) sample up to 300: ' +
+        JSON.stringify((input.bookmarks || []).slice(0, 300)),
+      'Return JSON only: {"answer": "string", "actions": [...]}',
+      'If the user asks a question about bookmarks, answer in "answer" and leave actions empty.',
+      'If the user wants a change, put a short confirmation in "answer" and the ordered actions in "actions".',
+      'Allowed actions:',
+      '{"op":"create_folder","name":"...","clientName":"...","parentId":"..."} — parentRef may point at a just-created folder',
+      '{"op":"rename_folder","folderId":"...","newName":"..."}',
+      '{"op":"move_folder","folderId":"...","toFolderId":"..."}',
+      '{"op":"move_bookmark","bookmarkId":"...","toFolderId":"..."}',
+      '{"op":"rename_bookmark","bookmarkId":"...","newTitle":"...","newUrl":"..."}',
+      '{"op":"create_bookmark","title":"...","url":"https://...","toFolderId":"..."}',
+      '{"op":"delete_bookmark","bookmarkId":"..."}',
+      '{"op":"delete_folder","folderId":"..."}',
+      'Use real ids from the lists above. To create a folder and put items in it, emit create_folder first with a clientName, later ops may use toFolderRef equal to that clientName. Never invent ids. Keep actions minimal and reversible. Destructive deletes must be explicit in the user message.',
+    ].join('\n');
+    return this._fetchResponse(
+      'You are a bookmark assistant. Answer bookmark questions and propose bookmark CRUD actions. Return strict JSON only.',
+      [{ role: 'user', content: user }],
+    ).then((data: any) => {
+      const parsed = this._parseJson(data);
+      const answer = String((parsed && parsed.answer) || '');
+      const raw = Array.isArray(parsed && parsed.actions)
+        ? (parsed.actions as Array<Record<string, any>>)
+        : [];
+      const actions: ChatOp[] = [];
+      raw.forEach((a) => {
+        if (!a || !a.op) return;
+        if (a.op === 'create_folder' && a.name)
+          actions.push({
+            op: 'create_folder',
+            name: String(a.name),
+            clientName: a.clientName ? String(a.clientName) : undefined,
+            parentId: a.parentId ? String(a.parentId) : undefined,
+          });
+        else if (a.op === 'rename_folder' && a.folderId && a.newName)
+          actions.push({
+            op: 'rename_folder',
+            folderId: String(a.folderId),
+            newName: String(a.newName),
+          });
+        else if (a.op === 'move_folder' && a.folderId)
+          actions.push({
+            op: 'move_folder',
+            folderId: String(a.folderId),
+            toFolderId: a.toFolderId ? String(a.toFolderId) : undefined,
+            toFolderRef: a.toFolderRef ? String(a.toFolderRef) : undefined,
+          });
+        else if (a.op === 'move_bookmark' && a.bookmarkId)
+          actions.push({
+            op: 'move_bookmark',
+            bookmarkId: String(a.bookmarkId),
+            toFolderId: a.toFolderId ? String(a.toFolderId) : undefined,
+            toFolderRef: a.toFolderRef ? String(a.toFolderRef) : undefined,
+          });
+        else if (a.op === 'rename_bookmark' && a.bookmarkId)
+          actions.push({
+            op: 'rename_bookmark',
+            bookmarkId: String(a.bookmarkId),
+            newTitle: a.newTitle ? String(a.newTitle) : undefined,
+            newUrl: a.newUrl ? String(a.newUrl) : undefined,
+          });
+        else if (a.op === 'create_bookmark' && a.title && a.url)
+          actions.push({
+            op: 'create_bookmark',
+            title: String(a.title),
+            url: String(a.url),
+            toFolderId: a.toFolderId ? String(a.toFolderId) : undefined,
+            toFolderRef: a.toFolderRef ? String(a.toFolderRef) : undefined,
+            clientName: a.clientName ? String(a.clientName) : undefined,
+          });
+        else if (a.op === 'delete_bookmark' && a.bookmarkId)
+          actions.push({ op: 'delete_bookmark', bookmarkId: String(a.bookmarkId) });
+        else if (a.op === 'delete_folder' && a.folderId)
+          actions.push({ op: 'delete_folder', folderId: String(a.folderId) });
+      });
+      return { answer: answer, actions: actions, note: '', source: 'muse' } as BookmarkChatPlan;
+    });
+  }
+
   // Minimal ping for the side-panel Test connection button.
   testConnection(): Promise<{ ok: true }> {
     return this._fetchResponse('You are a connection tester. Reply with strict JSON only.', [

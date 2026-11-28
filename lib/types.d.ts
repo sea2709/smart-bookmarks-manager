@@ -48,6 +48,8 @@ interface CreateFolderOp {
   op: 'create_folder';
   name: string;
   clientName?: string;
+  parentId?: string;
+  parentRef?: string;
 }
 interface RenameFolderOp {
   op: 'rename_folder';
@@ -61,6 +63,77 @@ interface MoveBookmarkOp {
   toFolderRef?: string;
 }
 type OrganizeOp = CreateFolderOp | RenameFolderOp | MoveBookmarkOp;
+
+/* Chat ops — full CRUD for folders and bookmarks, applied in order after preview. */
+interface ChatCreateFolderOp {
+  op: 'create_folder';
+  name: string;
+  clientName?: string;
+  parentId?: string;
+  parentRef?: string;
+}
+interface ChatRenameFolderOp {
+  op: 'rename_folder';
+  folderId: string;
+  newName: string;
+}
+interface ChatMoveBookmarkOp {
+  op: 'move_bookmark';
+  bookmarkId: string;
+  toFolderId?: string;
+  toFolderRef?: string;
+}
+interface ChatRenameBookmarkOp {
+  op: 'rename_bookmark';
+  bookmarkId: string;
+  newTitle?: string;
+  newUrl?: string;
+}
+interface ChatMoveFolderOp {
+  op: 'move_folder';
+  folderId: string;
+  toFolderId?: string;
+  toFolderRef?: string;
+}
+interface ChatCreateBookmarkOp {
+  op: 'create_bookmark';
+  title: string;
+  url: string;
+  toFolderId?: string;
+  toFolderRef?: string;
+  clientName?: string;
+}
+interface ChatDeleteBookmarkOp {
+  op: 'delete_bookmark';
+  bookmarkId: string;
+}
+interface ChatDeleteFolderOp {
+  op: 'delete_folder';
+  folderId: string;
+}
+type ChatOp =
+  | ChatCreateFolderOp
+  | ChatRenameFolderOp
+  | ChatMoveBookmarkOp
+  | ChatRenameBookmarkOp
+  | ChatMoveFolderOp
+  | ChatCreateBookmarkOp
+  | ChatDeleteBookmarkOp
+  | ChatDeleteFolderOp;
+
+/* One turn of the bookmark chat thread. */
+interface BookmarkChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/* Chat reply: natural-language answer plus a previewable list of actions. */
+interface BookmarkChatPlan {
+  answer: string;
+  actions: ChatOp[];
+  note?: string;
+  source?: string;
+}
 
 /* Previewed organize plan: operations plus an advisory note for the UI. */
 interface OrganizePlan {
@@ -124,7 +197,14 @@ type PanelRequest =
   | { type: 'DELETE_BOOKMARK'; bookmarkId: string }
   | { type: 'DELETE_FOLDER'; folderId: string }
   | { type: 'CREATE_FOLDER'; title: string; parentId: string }
-  | { type: 'GET_FOLDER_OPTIONS' };
+  | { type: 'GET_FOLDER_OPTIONS' }
+  | {
+      type: 'CHAT_PREVIEW';
+      history: BookmarkChatTurn[];
+      userMessage: string;
+      queryHint?: string;
+    }
+  | { type: 'APPLY_CHAT_PLAN'; plan: BookmarkChatPlan };
 
 /* Background -> panel notification after capture/verify changes pending state. */
 interface BackgroundNotification {
@@ -139,7 +219,8 @@ interface PanelResponse {
   settings?: StoredSettings;
   categories?: Category[];
   plan?: OrganizePlan;
-  result?: { applied: number };
+  chatPlan?: BookmarkChatPlan;
+  result?: { applied: number; errors?: string[] };
   tree?: ChromeBookmarkNode[];
   folderOptions?: FolderOption[];
 }
@@ -158,10 +239,19 @@ interface PlanOrganizeInput {
   bookmarks: BookmarkSummary[];
 }
 
+/* Input for the bookmark chat — history plus a compact bookmark-tree snapshot. */
+interface PlanChatInput {
+  history: BookmarkChatTurn[];
+  userMessage: string;
+  folders: { id: string; title: string; path: string }[];
+  bookmarks: BookmarkSummary[];
+}
+
 /* Public Muse client surface used by the background service worker. */
 interface MuseClientInstance {
   isConfigured(): boolean;
   classify(input: ClassifyInput, classifierPrompt: string): Promise<ClassifyResult>;
   planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan>;
+  planChat(input: PlanChatInput): Promise<BookmarkChatPlan>;
   testConnection(): Promise<{ ok: true }>;
 }

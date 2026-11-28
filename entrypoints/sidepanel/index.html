@@ -1,4 +1,4 @@
-<!-- Side-panel page: two collapsible sections — browse hierarchy (1) and organize prompt (2). -->
+<!-- Side-panel page: browse hierarchy (1), bookmark chat (2), organize prompt (3). -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -104,7 +104,63 @@
         </div>
       </details>
 
-      <!-- Section 2: Smart Organize — prompt + verify (capture/settings moved to Browse). -->
+      <!-- Section 2: Bookmark chat — move/create/edit/delete folders & bookmarks + Q&A about bookmarks. -->
+      <details class="section" id="chatSection" open>
+        <summary class="section-header">
+          <span class="section-title">💬 Bookmark chat</span>
+          <span class="section-hint" id="chatHint"></span>
+          <span class="section-caret" aria-hidden="true">▾</span>
+        </summary>
+        <div class="section-body chat-body">
+          <p class="hint">
+            Ask anything about your bookmarks — or tell it to create, move, edit, or delete folders
+            and bookmarks. Review proposals before they apply.
+          </p>
+          <div
+            id="chatLog"
+            class="chat-log"
+            aria-live="polite"
+            aria-label="Bookmark chat history"
+          ></div>
+          <div class="chat-suggestions">
+            <button type="button" class="chip" data-suggest="how many bookmarks do I have?">
+              How many bookmarks?
+            </button>
+            <button type="button" class="chip" data-suggest="list my folders">List folders</button>
+            <button type="button" class="chip" data-suggest="create folder Ideas">
+              Create folder Ideas
+            </button>
+            <button type="button" class="chip" data-suggest="move the GitHub bookmark to Learning">
+              Move bookmark to Learning
+            </button>
+          </div>
+          <form id="chatForm" class="chat-form">
+            <textarea
+              id="chatInput"
+              rows="2"
+              placeholder="Ask or tell — e.g. “move AI article to Learning” or “how many folders?”"
+              aria-label="Message the bookmark assistant"
+            ></textarea>
+            <div class="row chat-input-row">
+              <button id="chatSendBtn" type="submit">Send</button>
+              <button id="chatClearBtn" type="button" class="btn-secondary">Clear chat</button>
+            </div>
+          </form>
+          <p id="chatError" class="error" role="alert"></p>
+          <section id="chatPendingCard" class="chat-pending" hidden>
+            <h3>Preview — review before applying</h3>
+            <p id="chatPendingSummary" class="muted"></p>
+            <ul id="chatPendingList" class="chat-actions"></ul>
+            <div class="row">
+              <button id="chatApplyBtn" type="button">Apply changes</button>
+              <button id="chatDiscardBtn" type="button" class="btn-secondary">Discard</button>
+            </div>
+            <p id="chatApplyError" class="error" role="alert"></p>
+          </section>
+        </div>
+      </details>
+
+      <!-- Section 3: Smart Organize — prompt + verify (capture/settings moved to Browse). -->
       <details class="section" id="organizeSection" open>
         <summary class="section-header">
           <span class="section-title">✨ Organize</span>

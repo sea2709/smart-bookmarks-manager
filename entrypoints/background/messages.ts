@@ -1,8 +1,9 @@
 // Background message router: side-panel requests (capture/settings/organize/verify/tree).
 import { API_BASE_URL, MUSE_MODEL, STORAGE_KEYS as K } from '../../lib/defaults';
-import { planOrganizeFallback } from '../../lib/fallback';
+import { planChatFallback, planOrganizeFallback } from '../../lib/fallback';
 import { MuseClient } from '../../lib/muse_client';
 import {
+  buildChatSnapshot,
   createFolderNode,
   deleteBookmarkNode,
   deleteFolderNode,
@@ -12,7 +13,7 @@ import {
   moveBookmarkNode,
 } from './bookmarks';
 import { captureActiveTab } from './capture';
-import { applyOrganizePlan } from './organize';
+import { applyChatPlan, applyOrganizePlan } from './organize';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
 // Route side-panel requests (capture/settings/organize/verify) and reply via sendResponse.
@@ -267,6 +268,71 @@ export function onMessage(
           notifyPanel('TREE_CHANGED');
           notifyPanel('PENDING_UPDATED');
           sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'CHAT_PREVIEW') {
+      return ensureDefaults()
+        .then(() => {
+          return Promise.all([storageGet([K.apiKey]), getFullTree()]);
+        })
+        .then((r: [StoredSettings, ChromeBookmarkNode[]]) => {
+          const settings = r[0] as StoredSettings;
+          const tree = r[1] as ChromeBookmarkNode[];
+          const snap = buildChatSnapshot(tree);
+          const client = new MuseClient({
+            apiKey: settings[K.apiKey],
+            baseUrl: API_BASE_URL,
+            model: MUSE_MODEL,
+          });
+          const history = Array.isArray(msg.history)
+            ? (msg.history as BookmarkChatTurn[]).slice(-10)
+            : [];
+          const userMessage = String(msg.userMessage || '');
+          if (!client.isConfigured()) {
+            const plan = planChatFallback({
+              history: history,
+              userMessage: userMessage,
+              folders: snap.folders,
+              bookmarks: snap.bookmarks,
+            });
+            sendResponse({ ok: true, chatPlan: plan });
+            return;
+          }
+          client
+            .planChat({
+              history: history,
+              userMessage: userMessage,
+              folders: snap.folders,
+              bookmarks: snap.bookmarks,
+            })
+            .then(
+              (plan: BookmarkChatPlan) => {
+                sendResponse({ ok: true, chatPlan: plan });
+              },
+              () => {
+                const plan = planChatFallback({
+                  history: history,
+                  userMessage: userMessage,
+                  folders: snap.folders,
+                  bookmarks: snap.bookmarks,
+                });
+                sendResponse({ ok: true, chatPlan: plan });
+              },
+            );
+        })
+        .catch((e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        });
+    }
+    if (msg.type === 'APPLY_CHAT_PLAN')
+      return applyChatPlan(msg.plan as BookmarkChatPlan).then(
+        (r: { applied: number; errors: string[] }) => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true, result: r });
         },
         (e: Error) => {
           sendResponse({ ok: false, error: e.message });

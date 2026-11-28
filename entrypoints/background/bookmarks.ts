@@ -182,11 +182,78 @@ export function deleteFolderNode(folderId: string): Promise<void> {
 
 // Create a folder under the given parent for the hierarchy browser "New folder" action.
 // chrome.bookmarks.create with parentId nests under the chosen folder.
-export function createFolderNode(title: string, parentId: string): Promise<ChromeBookmarkNode> {
+export function createFolderNode(title: string, parentId?: string): Promise<ChromeBookmarkNode> {
   return new Promise<ChromeBookmarkNode>((resolve, reject) => {
-    chrome.bookmarks.create({ title: title, parentId: parentId }, (node) => {
+    const props: chrome.bookmarks.CreateDetails =
+      parentId != null && String(parentId).length > 0
+        ? { title: title, parentId: String(parentId) }
+        : ({ title: title } as chrome.bookmarks.CreateDetails);
+    chrome.bookmarks.create(props, (node) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       resolve(node as unknown as ChromeBookmarkNode);
     });
   });
+}
+
+// Create a bookmark under a folder for chat create_bookmark actions.
+export function createBookmarkNode(
+  title: string,
+  url: string,
+  parentId?: string,
+): Promise<ChromeBookmarkNode> {
+  return new Promise<ChromeBookmarkNode>((resolve, reject) => {
+    const props: chrome.bookmarks.CreateDetails =
+      parentId != null && String(parentId).length > 0
+        ? { title: title, url: url, parentId: String(parentId) }
+        : ({ title: title, url: url } as chrome.bookmarks.CreateDetails);
+    chrome.bookmarks.create(props, (node) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(node as unknown as ChromeBookmarkNode);
+    });
+  });
+}
+
+// Rename a bookmark and optionally update its URL.
+export function updateBookmarkNode(
+  bookmarkId: string,
+  changes: { title?: string; url?: string },
+): Promise<ChromeBookmarkNode> {
+  return new Promise<ChromeBookmarkNode>((resolve, reject) => {
+    chrome.bookmarks.update(
+      bookmarkId,
+      { title: changes.title, url: changes.url } as chrome.bookmarks.UpdateChanges,
+      (node) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        resolve(node as unknown as ChromeBookmarkNode);
+      },
+    );
+  });
+}
+
+// Snapshot the tree into the compact lists the chat model needs.
+export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
+  folders: { id: string; title: string; path: string }[];
+  bookmarks: BookmarkSummary[];
+} {
+  const folders: { id: string; title: string; path: string }[] = [];
+  const bookmarks: BookmarkSummary[] = [];
+  const isFolder = (n: ChromeBookmarkNode): boolean => {
+    if (n.type === 'folder') return true;
+    if (n.type === 'bookmark') return false;
+    return Boolean(n.children && !n.url);
+  };
+  const walk = (node: ChromeBookmarkNode, path: string): void => {
+    if (isFolder(node) && node.id !== '0') {
+      const next = path ? path + ' / ' + node.title : node.title;
+      folders.push({ id: node.id, title: node.title, path: next });
+      (node.children || []).forEach((c) => walk(c, next));
+    } else if (n_type_isBookmark(node)) {
+      bookmarks.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+    } else {
+      (node.children || []).forEach((c) => walk(c, path));
+    }
+  };
+  const n_type_isBookmark = (n: ChromeBookmarkNode): boolean => !isFolder(n) && Boolean(n.url);
+  (tree || []).forEach((n) => walk(n, ''));
+  return { folders, bookmarks: bookmarks.slice(0, 300) };
 }
