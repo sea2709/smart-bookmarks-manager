@@ -70,8 +70,6 @@ let pendingChatPlan: BookmarkChatPlan | null = null;
 let chatBusy = false;
 // Selected chat bucket: all | account (synced) | device (local) — scopes chat snapshot.
 let chatBucket: 'all' | 'account' | 'device' = 'all';
-// Current chat search filter (typed text in #chatSearch); filters visible bubbles.
-let chatSearchFilter = '';
 // True when chat log is scrolled near bottom; auto-scroll only in this state.
 let chatNearBottom = true;
 // True when last chat plan came from offline fallback (shows offline badge).
@@ -1636,8 +1634,6 @@ function appendChatBubble(role: 'user' | 'assistant', text: string): HTMLElement
   wrap.appendChild(avatar);
   wrap.appendChild(body);
   if (log) log.appendChild(wrap);
-  // Hide non-matching bubbles when searching (preserve scroll logic).
-  if (chatSearchFilter) applyChatSearchFilter();
   scrollChatToBottom(true);
   return wrap;
 }
@@ -1684,84 +1680,10 @@ function appendChatBanner(text: string): void {
   scrollChatToBottom(true);
 }
 
-// Apply chat search filter by dimming/hiding bubbles that do not contain query.
-function applyChatSearchFilter(): void {
-  const log = $('chatLog') as HTMLElement | null;
-  if (!log) return;
-  const q = chatSearchFilter.trim().toLowerCase();
-  const countEl = $('chatSearchCount') as HTMLElement | null;
-  const clearBtn = $('chatSearchClear') as HTMLButtonElement | null;
-  if (clearBtn) clearBtn.hidden = !q;
-  const msgs = Array.from(log.querySelectorAll<HTMLElement>('.msg'));
-  if (!q) {
-    msgs.forEach((m) => {
-      m.style.display = '';
-      m.querySelectorAll('mark').forEach((mk) =>
-        mk.replaceWith(document.createTextNode(mk.textContent || '')),
-      );
-      // re-render text if it was highlighted
-      if (m.dataset.text) {
-        const textEl = m.querySelector('.msg-text') as HTMLElement | null;
-        const isUser = m.classList.contains('user');
-        if (textEl) {
-          if (isUser) textEl.textContent = m.dataset.text;
-          else textEl.innerHTML = renderChatMarkdown(m.dataset.text);
-        }
-      }
-    });
-    if (countEl) countEl.textContent = '';
-    return;
-  }
-  let matches = 0;
-  msgs.forEach((m) => {
-    const t = (m.dataset.text || m.textContent || '').toLowerCase();
-    const hit = t.includes(q);
-    m.style.display = hit ? '' : 'none';
-    const textEl = m.querySelector('.msg-text') as HTMLElement | null;
-    if (textEl && m.dataset.text) {
-      const isUser = m.classList.contains('user');
-      const raw = m.dataset.text;
-      // Simple highlight for <mark> without breaking rendering.
-      const escaped = isUser ? escapeHtml(raw) : renderChatMarkdown(raw);
-      // Highlight literal query in plain text (best-effort).
-      const idx = raw.toLowerCase().indexOf(q);
-      if (idx >= 0 && !isUser) {
-        // For assistant markdown, re-insert mark via plain text fallback.
-        // Keep it simple: use plain text with mark for search mode.
-        const before = escapeHtml(raw.slice(0, idx));
-        const mid = escapeHtml(raw.slice(idx, idx + q.length));
-        const after = escapeHtml(raw.slice(idx + q.length));
-        textEl.innerHTML = `${before}<mark>${mid}</mark>${after}`;
-      } else if (idx >= 0 && isUser) {
-        const before = escapeHtml(raw.slice(0, idx));
-        const mid = escapeHtml(raw.slice(idx, idx + q.length));
-        const after = escapeHtml(raw.slice(idx + q.length));
-        textEl.innerHTML = `${before}<mark>${mid}</mark>${after}`;
-      } else {
-        textEl.innerHTML = escaped;
-      }
-    }
-    if (hit) matches++;
-  });
-  if (countEl)
-    countEl.textContent = matches ? `${matches} match${matches === 1 ? '' : 'es'}` : 'No matches';
-}
-
 // Auto-grow the textarea to content height so long questions stay visible.
 function autoGrowChatInput(el: HTMLTextAreaElement): void {
   el.style.height = 'auto';
   el.style.height = Math.min(el.scrollHeight, 120) + 'px';
-}
-
-// Sync char count and Send disabled state to input text.
-function updateChatCharCount(): void {
-  const el = $('chatInput') as HTMLTextAreaElement | null;
-  const countEl = $('chatCharCount') as HTMLElement | null;
-  if (!el || !countEl) return;
-  const len = el.value.length;
-  countEl.textContent = len ? `${len} chars` : '';
-  const sendBtn = $('chatSendBtn') as HTMLButtonElement | null;
-  if (sendBtn) sendBtn.disabled = chatBusy || len === 0;
 }
 
 // Sync Clear button disabled state to history presence.
@@ -2025,7 +1947,7 @@ async function applyChatPlanDirect(
 }
 
 // Send the current input to the assistant and render the reply + preview.
-// Updates offline badge, char count, and contextual chips after each turn.
+// Updates offline badge and contextual chips after each turn.
 function submitChatMessage(text: string): void {
   const msgText = text.trim();
   if (!msgText || chatBusy) return;
@@ -2036,7 +1958,7 @@ function submitChatMessage(text: string): void {
     input.value = '';
     autoGrowChatInput(input);
   }
-  updateChatCharCount();
+  updateChatInputState();
   appendChatBubble('user', msgText);
   chatHistory.push({ role: 'user', content: msgText });
   appendTypingIndicator();
@@ -3620,14 +3542,12 @@ function bind(): void {
     deleteDlg.addEventListener('close', () => {
       pendingDeleteNode = null;
     });
-  // --- Bookmark chat bindings (rich chat: search, export, jump, autosize, char count, offline) ---
+  // --- Bookmark chat bindings (rich chat: export, jump, autosize, offline) ---
   const chatForm = $('chatForm') as HTMLFormElement | null;
   const chatInput = $('chatInput') as HTMLTextAreaElement | null;
   const chatClearBtn = $('chatClearBtn') as HTMLButtonElement | null;
   const chatApplyBtn = $('chatApplyBtn') as HTMLButtonElement | null;
   const chatDiscardBtn = $('chatDiscardBtn') as HTMLButtonElement | null;
-  const chatSearchEl = $('chatSearch') as HTMLInputElement | null;
-  const chatSearchClear = $('chatSearchClear') as HTMLButtonElement | null;
   const chatLogEl = $('chatLog') as HTMLElement | null;
   const jumpBtn = $('chatJumpBottom') as HTMLButtonElement | null;
   if (chatForm)
@@ -3641,7 +3561,6 @@ function bind(): void {
   if (chatInput) {
     chatInput.addEventListener('input', () => {
       autoGrowChatInput(chatInput);
-      updateChatCharCount();
       updateChatInputState();
     });
     chatInput.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -3652,14 +3571,11 @@ function bind(): void {
       }
     });
     autoGrowChatInput(chatInput);
-    updateChatCharCount();
     updateChatInputState();
   }
   if (chatClearBtn)
     chatClearBtn.addEventListener('click', () => {
       chatHistory = [];
-      chatSearchFilter = '';
-      if (chatSearchEl) chatSearchEl.value = '';
       const log = $('chatLog') as HTMLElement | null;
       if (log) log.innerHTML = '';
       hideChatPending();
@@ -3670,28 +3586,6 @@ function bind(): void {
       renderChatSuggestions();
       updateChatInputState();
       if (chatInput) chatInput.focus();
-    });
-  if (chatSearchEl) {
-    chatSearchEl.addEventListener('input', () => {
-      chatSearchFilter = chatSearchEl.value || '';
-      applyChatSearchFilter();
-    });
-    chatSearchEl.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        chatSearchEl.value = '';
-        chatSearchFilter = '';
-        applyChatSearchFilter();
-      }
-    });
-  }
-  if (chatSearchClear)
-    chatSearchClear.addEventListener('click', () => {
-      if (chatSearchEl) {
-        chatSearchEl.value = '';
-        chatSearchEl.focus();
-      }
-      chatSearchFilter = '';
-      applyChatSearchFilter();
     });
   if (chatLogEl) {
     chatLogEl.addEventListener('scroll', () => {
@@ -3892,5 +3786,4 @@ bind();
 syncChatBucketUI();
 renderChatEmpty();
 renderChatSuggestions();
-updateChatCharCount();
 updateChatInputState();

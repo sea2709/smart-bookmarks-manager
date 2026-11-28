@@ -75,16 +75,6 @@ details[open] > .section-header .section-caret {
   display: grid;
   gap: 10px;
 }
-.chat-tools {
-  gap: 8px;
-}
-.chat-tools .search-wrap {
-  flex: 1 1 auto;
-}
-.chat-search-count {
-  font-size: 11px;
-  white-space: nowrap;
-}
 .dup-badge {
   font-size: 11px;
   background: #fef7e0;
@@ -320,9 +310,6 @@ details[open] > .section-header .section-caret {
 }
 .chat-input-hint {
   flex: 1 1 auto;
-}
-.chat-char-count {
-  font-variant-numeric: tabular-nums;
 }
 .offline-badge {
   font-size: 10px;
