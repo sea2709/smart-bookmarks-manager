@@ -16,12 +16,19 @@ interface Category {
   parentId?: string;
 }
 
-/* Minimal bookmark-tree node; adds the `type` flag the original code checked. */
+/* Full chrome.bookmarks.BookmarkTreeNode + synthetic `type` flag; keeps all Chrome fields. */
 interface ChromeBookmarkNode {
   id: string;
   parentId?: string;
+  index?: number;
   title: string;
   url?: string;
+  dateAdded?: number;
+  dateGroupModified?: number;
+  dateLastUsed?: number;
+  folderType?: string;
+  syncing?: boolean;
+  unmodifiable?: string;
   type?: string;
   children?: ChromeBookmarkNode[];
 }
@@ -142,12 +149,19 @@ interface OrganizePlan {
   source?: string;
 }
 
-/* Flat bookmark summary the organize planner sees (up to 200 per preview). */
+/* Flat bookmark summary the organize planner sees (up to 200 per preview); mirrors Chrome fields. */
 interface BookmarkSummary {
   id: string;
   title: string;
   url?: string;
   parentId?: string;
+  index?: number;
+  dateAdded?: number;
+  dateGroupModified?: number;
+  dateLastUsed?: number;
+  folderType?: string;
+  syncing?: boolean;
+  unmodifiable?: string;
 }
 
 /* Verify ticket stashed after auto-move: Keep / Move elsewhere / Undo. */

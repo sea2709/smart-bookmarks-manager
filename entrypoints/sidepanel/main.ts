@@ -344,13 +344,20 @@ function appendHighlighted(el: HTMLElement, text: string, q: string): void {
   if (el.childNodes.length === 0) el.textContent = text;
 }
 
-// Deep-clone a node snapshot so undo can recreate it after chrome.bookmarks.remove.
+// Deep-clone a node snapshot so undo can recreate it after chrome.bookmarks.remove; keeps all Chrome fields.
 function cloneNode(node: ChromeBookmarkNode): ChromeBookmarkNode {
   return {
     id: node.id,
     parentId: node.parentId,
+    index: node.index,
     title: node.title,
     url: node.url,
+    dateAdded: node.dateAdded,
+    dateGroupModified: node.dateGroupModified,
+    dateLastUsed: node.dateLastUsed,
+    folderType: node.folderType,
+    syncing: node.syncing,
+    unmodifiable: node.unmodifiable,
     type: node.type,
     children: node.children
       ? node.children.map((c: ChromeBookmarkNode) => cloneNode(c))
@@ -1292,7 +1299,7 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
 
 /* ---------- Bookmark chat — conversational moves/creates/edits + Q&A ---------- */
 
-// Build the compact folder/bookmark snapshot the chat model needs from the live tree.
+// Build the compact folder/bookmark snapshot the chat model needs from the live tree; keeps all Chrome fields.
 function buildChatSnapshot(): {
   folders: { id: string; title: string; path: string }[];
   bookmarks: BookmarkSummary[];
@@ -1310,7 +1317,19 @@ function buildChatSnapshot(): {
       folders.push({ id: node.id, title: node.title, path: next });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (!isFolder(node) && node.url) {
-      bookmarks.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      bookmarks.push({
+        id: node.id,
+        title: node.title,
+        url: node.url,
+        parentId: node.parentId,
+        index: node.index,
+        dateAdded: node.dateAdded,
+        dateGroupModified: node.dateGroupModified,
+        dateLastUsed: node.dateLastUsed,
+        folderType: node.folderType,
+        syncing: node.syncing,
+        unmodifiable: node.unmodifiable,
+      });
     } else {
       (node.children || []).forEach((c) => walk(c, path));
     }

@@ -154,9 +154,22 @@ export function onMessage(
                 return reject(new Error(chrome.runtime.lastError.message));
               const nodes = tree as unknown as ChromeBookmarkNode[];
               const out: BookmarkSummary[] = [];
+              // Walk helpers keep all Chrome fields so the planner sees the full node.
               const walk = (n: ChromeBookmarkNode): void => {
                 if (n.type === 'bookmark')
-                  out.push({ id: n.id, title: n.title, url: n.url, parentId: n.parentId });
+                  out.push({
+                    id: n.id,
+                    title: n.title,
+                    url: n.url,
+                    parentId: n.parentId,
+                    index: n.index,
+                    dateAdded: n.dateAdded,
+                    dateGroupModified: n.dateGroupModified,
+                    dateLastUsed: n.dateLastUsed,
+                    folderType: n.folderType,
+                    syncing: n.syncing,
+                    unmodifiable: n.unmodifiable,
+                  });
                 (n.children || []).forEach(walk);
               };
               walk((nodes && nodes[0]) || ({ children: [] } as unknown as ChromeBookmarkNode));

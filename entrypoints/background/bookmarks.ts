@@ -230,7 +230,7 @@ export function updateBookmarkNode(
   });
 }
 
-// Snapshot the tree into the compact lists the chat model needs.
+// Snapshot the tree into the compact lists the chat model needs; keeps all Chrome fields on bookmarks.
 export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
   folders: { id: string; title: string; path: string }[];
   bookmarks: BookmarkSummary[];
@@ -248,11 +248,24 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
       folders.push({ id: node.id, title: node.title, path: next });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (n_type_isBookmark(node)) {
-      bookmarks.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      bookmarks.push({
+        id: node.id,
+        title: node.title,
+        url: node.url,
+        parentId: node.parentId,
+        index: node.index,
+        dateAdded: node.dateAdded,
+        dateGroupModified: node.dateGroupModified,
+        dateLastUsed: node.dateLastUsed,
+        folderType: node.folderType,
+        syncing: node.syncing,
+        unmodifiable: node.unmodifiable,
+      });
     } else {
       (node.children || []).forEach((c) => walk(c, path));
     }
   };
+  // Bookmark check used by walk(); separated so closures stay simple.
   const n_type_isBookmark = (n: ChromeBookmarkNode): boolean => !isFolder(n) && Boolean(n.url);
   (tree || []).forEach((n) => walk(n, ''));
   return { folders, bookmarks: bookmarks.slice(0, 300) };
