@@ -41,6 +41,18 @@ let bucketFilter: 'all' | 'account' | 'device' = 'all';
 let dragId: string | null = null;
 // Type of dragged node ('bookmark' | 'folder') so dragover/drop can validate.
 let dragType: 'bookmark' | 'folder' | null = null;
+// True after first tree is applied; prevents re-seeding expanded set on later refreshes.
+let hasInitializedTree = false;
+// Snapshot of expandedFolders before filtering; restored when filter clears.
+let preFilterExpanded: Set<string> | null = null;
+// Timer id for auto-dismissing the undo toast.
+let toastTimer: number | null = null;
+// Pending create-folder parent id for the dialog flow.
+let pendingCreateParentId: string | null = null;
+// Pending delete snapshot for custom confirm flow.
+let pendingDeleteNode: ChromeBookmarkNode | null = null;
+// Node that triggered the move picker for focus restoration.
+let movePickerTrigger: HTMLElement | null = null;
 
 /* ---------- Direct chrome.bookmarks fallback (avoids "unknown message" when background is stale) ---------- */
 
@@ -95,6 +107,17 @@ function directCreateFolder(title: string, parentId: string): Promise<void> {
   });
 }
 
+// Create a bookmark directly when background is stale or for undo restore.
+function directCreateBookmark(title: string, url: string, parentId: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    // chrome.bookmarks.create creates a bookmark when url is present.
+    chrome.bookmarks.create({ title, url, parentId }, (created) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(created ? created.id : '');
+    });
+  });
+}
+
 /* ---------- Helpers for the hierarchy browser ---------- */
 
 // Chrome creates a top-level sync folder for phones (usually "Mobile bookmarks" / id 3) that
@@ -132,6 +155,41 @@ function subtreeMatches(node: ChromeBookmarkNode, q: string): boolean {
   return (node.children || []).some((c: ChromeBookmarkNode) => subtreeMatches(c, q));
 }
 
+// Count matching bookmarks for the search-count hint.
+function countMatches(tree: ChromeBookmarkNode[], q: string): number {
+  const lower = q.trim().toLowerCase();
+  if (!lower) return 0;
+  let n = 0;
+  const walk = (node: ChromeBookmarkNode): void => {
+    if (isEmptyMobileFolder(node)) return;
+    if (isFolderNode(node)) {
+      (node.children || []).forEach(walk);
+      return;
+    }
+    const t = (node.title || '').toLowerCase();
+    const u = (node.url || '').toLowerCase();
+    if (t.includes(lower) || u.includes(lower)) n++;
+  };
+  (tree || []).forEach((root: ChromeBookmarkNode) => {
+    (root.children || []).forEach(walk);
+    if (isFolderNode(root) && !isEmptyMobileFolder(root)) walk(root);
+  });
+  // Fallback: also check top-level directly when shape is flat.
+  if (n === 0 && (tree || []).length) {
+    const walk2 = (x: ChromeBookmarkNode): void => {
+      if (isEmptyMobileFolder(x)) return;
+      if (!isFolderNode(x)) {
+        const t = (x.title || '').toLowerCase();
+        const u = (x.url || '').toLowerCase();
+        if (t.includes(lower) || u.includes(lower)) n++;
+      }
+      (x.children || []).forEach(walk2);
+    };
+    (tree || []).forEach(walk2);
+  }
+  return n;
+}
+
 // Count total bookmarks/folders for the Section 1 header hint.
 // Counts url-less folders and url-bearing bookmarks even when type is missing.
 // Excludes empty "Mobile bookmarks" so the header matches the visible tree.
@@ -144,7 +202,6 @@ function countNodes(tree: ChromeBookmarkNode[]): { folders: number; bookmarks: n
     else if (n.type === 'bookmark' || n.url) bookmarks++;
     (n.children || []).forEach(walk);
   };
-  // isEmptyMobileFolder is defined later; hoisted via function declaration order in module.
   (tree || []).forEach(walk);
   return { folders, bookmarks };
 }
@@ -160,8 +217,7 @@ function findBookmarksBarId(tree: ChromeBookmarkNode[]): string {
   return found;
 }
 
-// Build flattened FolderOption list client-side so Move selects stay in sync.
-// Uses children/url fallback when Chrome omits `type` on some nodes.
+// True when node should be treated as a folder (children without url when type missing).
 function isFolderNode(n: ChromeBookmarkNode): boolean {
   if (n.type === 'folder') return true;
   if (n.type === 'bookmark') return false;
@@ -169,6 +225,8 @@ function isFolderNode(n: ChromeBookmarkNode): boolean {
   return Boolean(n.children && !n.url);
 }
 
+// Build flattened FolderOption list client-side so Move selects stay in sync.
+// Uses children/url fallback when Chrome omits `type` on some nodes.
 function buildFolderOptions(tree: ChromeBookmarkNode[]): FolderOption[] {
   const out: FolderOption[] = [];
   const walk = (node: ChromeBookmarkNode, path: string, depth: number): void => {
@@ -197,6 +255,61 @@ function updateTreeCount(): void {
   const el = $('treeCount');
   if (el)
     el.textContent = c.bookmarks ? c.folders + ' folders · ' + c.bookmarks + ' bookmarks' : '';
+}
+
+// Update search-count hint and clear-button visibility.
+function updateSearchCount(): void {
+  const el = $('searchCount') as HTMLElement | null;
+  const clearBtn = $('clearSearchBtn') as HTMLButtonElement | null;
+  if (clearBtn) clearBtn.hidden = !treeFilter;
+  if (!el) return;
+  if (!treeFilter) {
+    el.textContent = '';
+    return;
+  }
+  const n = countMatches(lastTree, treeFilter);
+  el.textContent = n + (n === 1 ? ' match' : ' matches');
+}
+
+// Append text to el with case-insensitive <mark> highlighting for the active filter.
+// Uses TextNode insertion so bookmark titles never inject markup.
+function appendHighlighted(el: HTMLElement, text: string, q: string): void {
+  const query = (q || '').trim();
+  if (!query) {
+    el.textContent = text;
+    return;
+  }
+  const lowerText = text.toLowerCase();
+  const lowerQ = query.toLowerCase();
+  let idx = 0;
+  let cursor = 0;
+  while (true) {
+    const found = lowerText.indexOf(lowerQ, cursor);
+    if (found === -1) break;
+    if (found > cursor) el.appendChild(document.createTextNode(text.slice(cursor, found)));
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(found, found + query.length);
+    el.appendChild(mark);
+    cursor = found + query.length;
+    idx++;
+    if (idx > 50) break;
+  }
+  if (cursor < text.length) el.appendChild(document.createTextNode(text.slice(cursor)));
+  if (el.childNodes.length === 0) el.textContent = text;
+}
+
+// Deep-clone a node snapshot so undo can recreate it after chrome.bookmarks.remove.
+function cloneNode(node: ChromeBookmarkNode): ChromeBookmarkNode {
+  return {
+    id: node.id,
+    parentId: node.parentId,
+    title: node.title,
+    url: node.url,
+    type: node.type,
+    children: node.children
+      ? node.children.map((c: ChromeBookmarkNode) => cloneNode(c))
+      : undefined,
+  };
 }
 
 /* ---------- Tree actions (background with direct fallback) ---------- */
@@ -263,26 +376,287 @@ function createFolder(title: string, parentId: string): Promise<void> {
     });
 }
 
+// Recursively restore a deleted node via chrome.bookmarks.create (undo path).
+async function restoreNode(snapshot: ChromeBookmarkNode, parentId: string): Promise<void> {
+  if (isFolderNode(snapshot)) {
+    // chrome.bookmarks.create without url creates a folder.
+    const newId = await new Promise<string>((resolve, reject) => {
+      chrome.bookmarks.create(
+        { title: snapshot.title || 'Untitled folder', parentId },
+        (created) => {
+          if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+          resolve(created ? created.id : '');
+        },
+      );
+    });
+    for (const child of snapshot.children || []) {
+      await restoreNode(child, newId);
+    }
+    return;
+  }
+  // Bookmark leaf: recreate with title + url.
+  await directCreateBookmark(snapshot.title || snapshot.url || '', snapshot.url || '', parentId);
+}
+
+/* ---------- Toast + undo ---------- */
+
+// Show a transient toast with an optional Undo action; auto-dismiss after 6s.
+function showToast(message: string, onUndo?: () => void): void {
+  const toast = $('undoToast') as HTMLElement | null;
+  const msg = $('toastMessage') as HTMLElement | null;
+  const undoBtn = $('toastUndoBtn') as HTMLButtonElement | null;
+  if (!toast || !msg || !undoBtn) return;
+  msg.textContent = message;
+  toast.hidden = false;
+  // Swap the click handler per toast instead of stacking listeners.
+  const fresh = undoBtn.cloneNode(true) as HTMLButtonElement;
+  undoBtn.parentNode?.replaceChild(fresh, undoBtn);
+  if (onUndo) {
+    fresh.hidden = false;
+    fresh.addEventListener('click', () => {
+      hideToast();
+      onUndo();
+    });
+  } else {
+    fresh.hidden = true;
+  }
+  if (toastTimer != null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => hideToast(), 6000);
+}
+
+// Hide the toast and clear its timer.
+function hideToast(): void {
+  const toast = $('undoToast') as HTMLElement | null;
+  if (toast) toast.hidden = true;
+  if (toastTimer != null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+}
+
+/* ---------- Dialog helpers (inline create/delete) ---------- */
+
+// Open the create-folder dialog for a parent id; replaces window.prompt.
+function openCreateFolderDialog(parentId: string, parentTitle: string): void {
+  pendingCreateParentId = parentId;
+  const dlg = $('createFolderDialog') as HTMLDialogElement | null;
+  const hint = $('createFolderHint') as HTMLElement | null;
+  const input = $('createFolderInput') as HTMLInputElement | null;
+  const err = $('createFolderError') as HTMLElement | null;
+  if (!dlg || !input) return;
+  if (hint) hint.textContent = 'In "' + (parentTitle || 'folder') + '"';
+  if (err) err.textContent = '';
+  input.value = 'New folder';
+  try {
+    dlg.showModal();
+  } catch {
+    dlg.setAttribute('open', '');
+  }
+  setTimeout(() => input.select(), 0);
+}
+
+// Close the create-folder dialog without creating.
+function closeCreateFolderDialog(): void {
+  const dlg = $('createFolderDialog') as HTMLDialogElement | null;
+  if (dlg && dlg.open) dlg.close();
+  pendingCreateParentId = null;
+}
+
+// Commit the create-folder dialog by calling createFolder.
+function confirmCreateFolder(): void {
+  const input = $('createFolderInput') as HTMLInputElement | null;
+  const err = $('createFolderError') as HTMLElement | null;
+  const name = input ? input.value.trim() : '';
+  if (!name) {
+    if (err) err.textContent = 'Enter a folder name.';
+    return;
+  }
+  if (!pendingCreateParentId) return;
+  createFolder(name, pendingCreateParentId)
+    .then(() => {
+      closeCreateFolderDialog();
+      expandedFolders.add(pendingCreateParentId || '');
+      refreshTree();
+      refreshCategories();
+    })
+    .catch((e: Error) => {
+      if (err) err.textContent = e.message;
+    });
+}
+
+// Open the delete-confirm dialog for a node snapshot.
+function openDeleteDialog(node: ChromeBookmarkNode, isFolder: boolean): void {
+  pendingDeleteNode = cloneNode(node);
+  const dlg = $('deleteDialog') as HTMLDialogElement | null;
+  const text = $('deleteText') as HTMLElement | null;
+  const err = $('deleteError') as HTMLElement | null;
+  if (!dlg) return;
+  const label = node.title || 'this item';
+  if (text)
+    text.textContent = isFolder
+      ? 'Delete "' + label + '" and all its bookmarks? You can Undo from the toast.'
+      : 'Delete "' + label + '"? You can Undo from the toast.';
+  if (err) err.textContent = '';
+  try {
+    dlg.showModal();
+  } catch {
+    dlg.setAttribute('open', '');
+  }
+}
+
+// Close the delete dialog without deleting.
+function closeDeleteDialog(): void {
+  const dlg = $('deleteDialog') as HTMLDialogElement | null;
+  if (dlg && dlg.open) dlg.close();
+  pendingDeleteNode = null;
+}
+
+// Execute the confirmed delete and offer Undo via restoreNode.
+function confirmDelete(): void {
+  const node = pendingDeleteNode;
+  const err = $('deleteError') as HTMLElement | null;
+  if (!node) return;
+  const isFolder = isFolderNode(node);
+  const snapshot = cloneNode(node);
+  const parentId = node.parentId || findBookmarksBarId(lastTree);
+  const label = node.title || 'item';
+  closeDeleteDialog();
+  const del = isFolder ? deleteFolder(node.id) : deleteBookmark(node.id);
+  del
+    .then(() => {
+      if (isFolder) expandedFolders.delete(node.id);
+      refreshTree();
+      refreshCategories();
+      showToast('Deleted "' + label + '".', () => {
+        restoreNode(snapshot, parentId)
+          .then(() => {
+            refreshTree();
+            refreshCategories();
+          })
+          .catch((e: Error) => {
+            $('treeError').textContent = e.message;
+          });
+      });
+    })
+    .catch((e: Error) => {
+      if (err) err.textContent = e.message;
+      else $('treeError').textContent = e.message;
+    });
+}
+
+/* ---------- Move picker (replaces 64px select) ---------- */
+
+// Open the folder-picker popover anchored to the trigger; supports search.
+// Toggles closed when the same trigger is clicked again.
+function openMovePicker(trigger: HTMLElement, bookmarkId: string, currentParentId?: string): void {
+  const picker = $('movePicker') as HTMLElement | null;
+  if (!picker) return;
+  if (!picker.hidden && movePickerTrigger === trigger) {
+    closeMovePicker();
+    return;
+  }
+  movePickerTrigger = trigger;
+  const scrim = $('movePickerScrim') as HTMLElement | null;
+  const search = $('movePickerSearch') as HTMLInputElement | null;
+  picker.hidden = false;
+  if (scrim) scrim.hidden = false;
+  const rect = trigger.getBoundingClientRect();
+  picker.style.left = Math.max(8, rect.left - 220) + 'px';
+  // Clamp to viewport so the popover never renders off-screen bottom.
+  const maxTop = Math.max(8, window.innerHeight - 360);
+  picker.style.top = Math.min(maxTop, rect.bottom + 6) + 'px';
+  if (search) {
+    search.value = '';
+  }
+  renderMovePickerList(bookmarkId, currentParentId || '', '');
+  if (search) setTimeout(() => search.focus(), 0);
+  if (search) {
+    search.oninput = () => {
+      renderMovePickerList(bookmarkId, currentParentId || '', search.value || '');
+    };
+  }
+}
+
+// Close the move picker and restore focus to its trigger.
+function closeMovePicker(): void {
+  const picker = $('movePicker') as HTMLElement | null;
+  const scrim = $('movePickerScrim') as HTMLElement | null;
+  if (picker) picker.hidden = true;
+  if (scrim) scrim.hidden = true;
+  if (movePickerTrigger) {
+    movePickerTrigger.focus();
+    movePickerTrigger = null;
+  }
+}
+
+// Render picker rows filtered by query, excluding the current folder.
+function renderMovePickerList(bookmarkId: string, currentParentId: string, query: string): void {
+  const list = $('movePickerList') as HTMLElement | null;
+  if (!list) return;
+  list.innerHTML = '';
+  const q = query.trim().toLowerCase();
+  const options = folderOptions.filter((o: FolderOption) => o.id !== currentParentId);
+  const filtered = q
+    ? options.filter((o: FolderOption) => o.path.toLowerCase().includes(q))
+    : options;
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'move-picker-empty';
+    empty.textContent = q ? 'No folders match "' + query + '".' : 'No folders.';
+    list.appendChild(empty);
+    return;
+  }
+  filtered.slice(0, 120).forEach((opt: FolderOption) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'move-picker-item';
+    const indent = document.createElement('span');
+    indent.className = 'indent';
+    indent.textContent = '─'.repeat(opt.depth) + ' ';
+    const label = document.createElement('span');
+    label.textContent = opt.path;
+    btn.appendChild(indent);
+    btn.appendChild(label);
+    btn.addEventListener('click', () => {
+      closeMovePicker();
+      moveNode(bookmarkId, opt.id)
+        .then(() => {
+          expandedFolders.add(opt.id);
+          refreshTree();
+          refreshCategories();
+        })
+        .catch((err: Error) => {
+          $('treeError').textContent = err.message;
+        });
+    });
+    list.appendChild(btn);
+  });
+}
+
 // Apply a fetched tree to state and re-render; extracts the first-load auto-expand.
 function applyTree(tree: ChromeBookmarkNode[]): void {
   lastTree = tree || [];
   folderOptions = buildFolderOptions(lastTree);
-  // First load: expand all folders so bookmarks are visible without extra clicks.
-  // The user can collapse any folder with its toggle.
-  if (expandedFolders.size === 0 && lastTree.length) {
-    const expandAll = (n: ChromeBookmarkNode): void => {
-      // Use robust folder detection so nested folders expand even if type varies.
-      if (isFolderNode(n) && n.id !== '0') expandedFolders.add(n.id);
-      (n.children || []).forEach(expandAll);
-    };
-    (lastTree || []).forEach(expandAll);
-    // Keep bar/root expanded even if walk missed them due to shape.
+  // First load: start collapsed, expanding only the Bookmarks bar for orientation.
+  // The user can Expand all or toggle individual folders.
+  if (!hasInitializedTree && lastTree.length) {
+    hasInitializedTree = true;
     const barId = findBookmarksBarId(lastTree);
+    // Clear any prior state (search may have polluted it) and seed minimally.
+    expandedFolders.clear();
     expandedFolders.add(barId);
-    const rootChildren = lastTree[0] ? lastTree[0].children || [] : lastTree;
-    rootChildren.forEach((n: ChromeBookmarkNode) => {
-      if (isFolderNode(n) && n.type !== 'bookmark') expandedFolders.add(n.id);
-      else if (n.type === 'folder') expandedFolders.add(n.id);
+    // Also expand Other bookmarks if present so both top buckets are visible.
+    const root = lastTree[0];
+    const topRaw =
+      root && root.children && root.id === '0'
+        ? root.children
+        : root
+          ? root.children || []
+          : lastTree;
+    (topRaw || []).forEach((n: ChromeBookmarkNode) => {
+      if (!isEmptyMobileFolder(n) && isFolderNode(n) && (n.id === '1' || n.id === '2')) {
+        expandedFolders.add(n.id);
+      }
     });
   }
   // Fallback: if client-side build found no folders (e.g. tree shape edge cases),
@@ -313,6 +687,9 @@ function applyTree(tree: ChromeBookmarkNode[]): void {
 function refreshTree(): void {
   const err = $('treeError');
   if (err) err.textContent = '';
+  if (!hasInitializedTree) {
+    showSkeleton();
+  }
   send({ type: 'GET_BOOKMARK_TREE' })
     .then((r: PanelResponse) => {
       if (r.ok && r.tree) {
@@ -335,6 +712,22 @@ function refreshTree(): void {
     });
 }
 
+// Show shimmer rows while the first tree loads so the panel does not look blank.
+function showSkeleton(): void {
+  const container = $('bookmarkTree') as HTMLElement | null;
+  if (!container || container.childElementCount > 0) return;
+  container.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'tree-skeleton';
+  for (let i = 0; i < 5; i++) {
+    const row = document.createElement('div');
+    row.className = 'skeleton-row';
+    row.style.width = 60 + (i % 3) * 15 + '%';
+    wrap.appendChild(row);
+  }
+  container.appendChild(wrap);
+}
+
 // Look up a node by id in the current tree (for bar detection / path building).
 function findNode(tree: ChromeBookmarkNode[], id: string): ChromeBookmarkNode | null {
   let found: ChromeBookmarkNode | null = null;
@@ -346,17 +739,38 @@ function findNode(tree: ChromeBookmarkNode[], id: string): ChromeBookmarkNode | 
   return found;
 }
 
+// Look up the parent id of a node id in the current tree.
+function findParentId(tree: ChromeBookmarkNode[], id: string): string | null {
+  let parent: string | null = null;
+  const walk = (n: ChromeBookmarkNode): void => {
+    (n.children || []).forEach((c: ChromeBookmarkNode) => {
+      if (c.id === id) parent = n.id;
+      walk(c);
+    });
+  };
+  (tree || []).forEach(walk);
+  return parent;
+}
+
 /* ---------- Rendering ---------- */
 
 // Render the full hierarchy into #bookmarkTree, grouped by bucket.
 // Chrome merges two stores into one tree: "In my Google account" (synced) and
 // "Only on this device" (local). When titles collide (two "Bookmarks bar" etc.)
 // they are different ids — we surface them as two buckets, not merged.
+// Preserves scroll position and keyboard focus across re-renders.
 function renderBookmarkTree(): void {
   const container = $('bookmarkTree') as HTMLElement;
   if (!container) return;
+  // Preserve scroll + focus so toggling a folder does not jump the view.
+  const prevScroll = container.scrollTop;
+  const active = document.activeElement as HTMLElement | null;
+  const prevFocusId = active ? active.getAttribute('data-focus-id') : null;
+  const prevFocusTreeId =
+    active?.getAttribute('data-tree-id') || (active?.dataset.id as string | undefined) || null;
   container.innerHTML = '';
   updateTreeCount();
+  updateSearchCount();
   if (!lastTree || lastTree.length === 0) {
     container.textContent = 'No bookmarks.';
     return;
@@ -392,8 +806,7 @@ function renderBookmarkTree(): void {
     const occ = titleCount[key] || 0;
     titleCount[key] = occ + 1;
     if (occ === 0) bucketNodes.account.push(n);
-    else if (occ === 1) bucketNodes.device.push(n);
-    else bucketNodes.device.push(n); // 3rd+ also to device to keep total
+    else bucketNodes.device.push(n);
   });
   const hasTwoBuckets = bucketNodes.account.length > 0 && bucketNodes.device.length > 0;
   const bucketsToShow: Array<{
@@ -402,7 +815,8 @@ function renderBookmarkTree(): void {
     nodes: ChromeBookmarkNode[];
   }> = [];
   if (bucketFilter === 'all') {
-    if (hasTwoBuckets) {
+    if (hasTwoBuckets || treeFilter) {
+      // Keep stable bucket headers during filtering so context is never lost.
       bucketsToShow.push({
         key: 'account',
         label: 'In my Google account',
@@ -434,21 +848,35 @@ function renderBookmarkTree(): void {
   } else {
     bucketsToShow.push({ key: 'device', label: 'Only on this device', nodes: bucketNodes.device });
   }
+  // When filtering, force-expand matches so they are visible.
+  // (We mutate expandedFolders only for this render; the pre-filter snapshot is kept in bind().)
   bucketsToShow.forEach((b) => {
-    if (b.label) {
-      const head = document.createElement('div');
-      head.className = 'bucket-header';
-      head.textContent = b.label;
-      container.appendChild(head);
-      if (b.nodes.length === 0) {
+    if (b.nodes.length === 0 && b.label) {
+      if (!treeFilter) {
+        const head = document.createElement('div');
+        head.className = 'bucket-header';
+        head.textContent = b.label;
+        container.appendChild(head);
         const empty = document.createElement('div');
         empty.className = 'muted bucket-empty';
         empty.textContent = 'No bookmarks in this bucket.';
         container.appendChild(empty);
         return;
       }
-    } else if (b.nodes.length === 0 && !bucketFilter) {
+      if (container.childElementCount === 0) {
+        const head = document.createElement('div');
+        head.className = 'bucket-header';
+        head.textContent = b.label;
+        container.appendChild(head);
+      }
       return;
+    }
+    if (b.label) {
+      // Persistent headers — do not hide when empty during filter.
+      const head = document.createElement('div');
+      head.className = 'bucket-header';
+      head.textContent = b.label;
+      container.appendChild(head);
     }
     b.nodes.forEach((node: ChromeBookmarkNode) => {
       const el = renderNode(node);
@@ -460,6 +888,19 @@ function renderBookmarkTree(): void {
     empty.className = 'muted';
     empty.textContent = 'No matches for "' + treeFilter + '".';
     container.appendChild(empty);
+  } else if (container.querySelectorAll('.bucket-header').length === 0 && treeFilter) {
+    // Filtered out both buckets without header.
+  }
+  // Restore scroll + focus.
+  container.scrollTop = prevScroll;
+  if (prevFocusId || prevFocusTreeId) {
+    const sel =
+      (prevFocusId ? '[data-focus-id="' + prevFocusId + '"]' : null) ||
+      (prevFocusTreeId ? '[data-tree-id="' + prevFocusTreeId + '"]' : null);
+    if (sel) {
+      const el = sel ? (container.querySelector(sel) as HTMLElement | null) : null;
+      if (el) el.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -474,30 +915,92 @@ function renderNode(node: ChromeBookmarkNode): HTMLElement | null {
   return null;
 }
 
+// Expand every folder; used by the "Expand all" toolbar button.
+function expandAllFolders(): void {
+  const walk = (n: ChromeBookmarkNode): void => {
+    if (isFolderNode(n) && n.id !== '0') expandedFolders.add(n.id);
+    (n.children || []).forEach(walk);
+  };
+  (lastTree || []).forEach(walk);
+  renderBookmarkTree();
+}
+
+// Collapse every folder; used by the "Collapse all" toolbar button.
+function collapseAllFolders(): void {
+  expandedFolders.clear();
+  const barId = findBookmarksBarId(lastTree);
+  expandedFolders.add(barId);
+  renderBookmarkTree();
+}
+
+// Collect visible treeitems in DOM order for arrow-key navigation.
+function getVisibleTreeItems(): HTMLElement[] {
+  const container = $('bookmarkTree') as HTMLElement | null;
+  if (!container) return [];
+  const items = Array.from(container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+  return items.filter((el) => {
+    // Exclude hidden descendants of collapsed folders.
+    if (el.offsetParent === null && !container.contains(el)) return false;
+    // offsetHeight is 0 for display:none ancestors — covers collapsed children.
+    return el.offsetHeight > 0 || el.getBoundingClientRect().height > 0;
+  });
+}
+
 // Render a folder: collapsible header + children container; header is a drop target.
 function renderFolder(node: ChromeBookmarkNode): HTMLElement {
   const wrapper = document.createElement('div');
   wrapper.className = 'tree-node folder-node';
   wrapper.dataset.id = node.id;
-
+  wrapper.setAttribute('role', 'group');
   const hasChildren = (node.children || []).length > 0;
-  const expanded = expandedFolders.has(node.id) || Boolean(treeFilter && hasChildren);
-  if (treeFilter && hasChildren) expandedFolders.add(node.id);
-
+  const expanded =
+    expandedFolders.has(node.id) ||
+    Boolean(treeFilter && hasChildren && subtreeMatches(node, treeFilter));
+  // Do not mutate expandedFolders during render; filtering expansion is derived.
   // Header — click toggles, drag-over highlights as a move target.
   const header = document.createElement('div');
   header.className = 'folder-header';
   header.dataset.folderId = node.id;
+  header.setAttribute('role', 'treeitem');
+  header.setAttribute('data-tree-id', node.id);
+  header.setAttribute('aria-expanded', String(Boolean(expanded && hasChildren)));
+  header.setAttribute(
+    'aria-label',
+    (node.title || 'folder') +
+      (hasChildren ? ', ' + (node.children || []).length + ' items' : ', empty'),
+  );
+  header.tabIndex = 0;
   header.draggable = true; // folders can be dragged onto another folder to re-parent
-
+  header.addEventListener('click', (e: Event) => {
+    // Clicking the header (not a button) toggles.
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (!hasChildren) return;
+    if (expandedFolders.has(node.id)) expandedFolders.delete(node.id);
+    else expandedFolders.add(node.id);
+    renderBookmarkTree();
+  });
+  header.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      const t = e.target as HTMLElement;
+      if (t === header) {
+        e.preventDefault();
+        if (!hasChildren) return;
+        if (expandedFolders.has(node.id)) expandedFolders.delete(node.id);
+        else expandedFolders.add(node.id);
+        renderBookmarkTree();
+      }
+    }
+  });
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'toggle-btn';
   toggle.textContent = hasChildren ? (expanded ? '▾' : '▸') : '·';
   toggle.title = hasChildren ? (expanded ? 'Collapse' : 'Expand') : 'Empty folder';
+  toggle.tabIndex = -1;
+  toggle.setAttribute('aria-hidden', 'true');
   toggle.setAttribute(
     'aria-label',
-    (expanded ? 'Collapse ' : 'Expand ') + (node.title || 'folder'),
+    ((expanded ? 'Collapse ' : 'Expand ') + (node.title || 'folder')) as string,
   );
   toggle.addEventListener('click', (e: Event) => {
     e.stopPropagation();
@@ -505,74 +1008,48 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     else expandedFolders.add(node.id);
     renderBookmarkTree();
   });
-
   const icon = document.createElement('span');
   icon.className = 'folder-icon';
   icon.textContent = expanded && hasChildren ? '📂' : '📁';
-
+  icon.setAttribute('aria-hidden', 'true');
   const title = document.createElement('span');
   title.className = 'folder-title';
-  title.textContent = node.title || '(untitled)';
-  title.title = node.id + (node.title ? ' — ' + node.title : '');
-
+  appendHighlighted(title, node.title || '(untitled)', treeFilter);
+  title.title = node.title || '';
   const count = document.createElement('span');
   count.className = 'badge';
   const childCount = (node.children || []).length;
   count.textContent = childCount ? String(childCount) : '';
-
-  // Per-folder actions: new sub-folder and delete subtree.
+  // Per-folder actions: new sub-folder and delete subtree (always visible).
   const actions = document.createElement('span');
   actions.className = 'node-actions';
-
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
   addBtn.className = 'mini-btn';
   addBtn.textContent = '+ Folder';
   addBtn.title = 'New folder in ' + (node.title || 'this folder');
+  addBtn.setAttribute('aria-label', 'New folder in ' + (node.title || 'this folder'));
   addBtn.addEventListener('click', (e: Event) => {
     e.stopPropagation();
-    const name = window.prompt(
-      'New folder name in "' + (node.title || 'folder') + '":',
-      'New folder',
-    );
-    if (!name) return;
-    createFolder(name.trim() || 'New folder', node.id)
-      .then(() => refreshTree())
-      .catch((err: Error) => {
-        $('treeError').textContent = err.message;
-      });
+    openCreateFolderDialog(node.id, node.title || 'folder');
   });
-
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
   delBtn.className = 'mini-btn danger';
   delBtn.textContent = '✕';
   delBtn.title = 'Delete folder and contents';
+  delBtn.setAttribute('aria-label', 'Delete folder ' + (node.title || ''));
   delBtn.addEventListener('click', (e: Event) => {
     e.stopPropagation();
-    const label = node.title || 'this folder';
-    if (!window.confirm('Delete "' + label + '" and all its bookmarks? This cannot be undone.'))
-      return;
-    deleteFolder(node.id)
-      .then(() => {
-        expandedFolders.delete(node.id);
-        refreshTree();
-        refreshCategories();
-      })
-      .catch((err: Error) => {
-        $('treeError').textContent = err.message;
-      });
+    openDeleteDialog(node, true);
   });
-
   actions.appendChild(addBtn);
   actions.appendChild(delBtn);
-
   header.appendChild(toggle);
   header.appendChild(icon);
   header.appendChild(title);
   if (childCount) header.appendChild(count);
   header.appendChild(actions);
-
   // Drag source for folders (move folder onto another folder).
   header.addEventListener('dragstart', (e: DragEvent) => {
     dragId = node.id;
@@ -580,11 +1057,6 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     if (e.dataTransfer) {
       e.dataTransfer.setData('text/plain', node.id);
       e.dataTransfer.effectAllowed = 'move';
-      try {
-        e.dataTransfer.setData('text/' + node.id, 'folder');
-      } catch {
-        /* ignore: not all browsers accept custom mime */
-      }
     }
     header.classList.add('dragging');
   });
@@ -607,14 +1079,14 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     e.preventDefault();
     e.stopPropagation();
     header.classList.remove('drag-over');
-    const id = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || dragId;
+    const dragoverId = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || dragId;
     const type = dragType;
-    if (!id) return;
-    if (id === node.id) return; // cannot drop onto itself
+    if (!dragoverId) return;
+    if (dragoverId === node.id) return; // cannot drop onto itself
     // Do not allow dropping a folder into its own descendant.
-    if (type === 'folder' && isDescendant(lastTree, id, node.id)) return;
+    if (type === 'folder' && isDescendant(lastTree, dragoverId, node.id)) return;
     if (type === 'bookmark' || type === 'folder') {
-      moveNode(id, node.id)
+      moveNode(dragoverId, node.id)
         .then(() => {
           // Ensure target stays expanded so the moved item is visible.
           expandedFolders.add(node.id);
@@ -626,13 +1098,12 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
         });
     }
   });
-
   wrapper.appendChild(header);
-
   // Children — deduped by id to avoid duplicate headers after sync quirks.
   if (hasChildren) {
     const childrenEl = document.createElement('div');
     childrenEl.className = 'folder-children';
+    childrenEl.setAttribute('role', 'group');
     if (!expanded) childrenEl.style.display = 'none';
     const seenChild = new Set<string>();
     (node.children || []).forEach((child: ChromeBookmarkNode) => {
@@ -645,97 +1116,94 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     });
     wrapper.appendChild(childrenEl);
   }
-
   return wrapper;
 }
 
-// Render a bookmark row: draggable, with Open link, Move-to select, and Delete.
+// Render a bookmark row: draggable, with real favicon, hostname, Move picker, and Delete.
 function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
   const row = document.createElement('div');
   row.className = 'bookmark-row';
   row.dataset.id = node.id;
+  row.setAttribute('role', 'treeitem');
+  row.setAttribute('data-tree-id', node.id);
+  row.setAttribute('aria-label', (node.title || 'bookmark') + ' — ' + (node.url || ''));
+  row.tabIndex = 0;
   row.draggable = true;
-
   const handle = document.createElement('span');
   handle.className = 'drag-handle';
   handle.textContent = '⋮⋮';
   handle.title = 'Drag to move';
-
+  handle.setAttribute('aria-hidden', 'true');
   const icon = document.createElement('span');
   icon.className = 'bm-icon';
-  icon.textContent = '🔗';
-
+  icon.setAttribute('aria-hidden', 'true');
+  // Real favicon from Google service with emoji fallback.
+  if (node.url) {
+    try {
+      const host = new URL(node.url).hostname;
+      const img = document.createElement('img');
+      img.className = 'bm-favicon';
+      img.alt = '';
+      img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=32';
+      img.onerror = () => {
+        img.remove();
+        icon.textContent = '🌐';
+      };
+      icon.appendChild(img);
+    } catch {
+      icon.textContent = '🌐';
+    }
+  } else {
+    icon.textContent = '🌐';
+  }
   const link = document.createElement('a');
   link.href = node.url || '#';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.className = 'bm-title';
-  link.textContent = node.title || node.url || '(untitled)';
+  link.tabIndex = -1;
+  // Highlight match in title text.
+  link.innerHTML = '';
+  appendHighlighted(link, node.title || node.url || '(untitled)', treeFilter);
   link.title = node.url || '';
-
-  const urlSpan = document.createElement('span');
-  urlSpan.className = 'bm-url muted';
-  // Show host + path truncated; full URL in title attribute.
-  const short = (node.url || '').replace(/^https?:\/\//, '').slice(0, 42);
-  urlSpan.textContent = short;
-  urlSpan.title = node.url || '';
-
-  // Compact Move pill — hover-revealed so rows stay single-line in narrow panel.
+  // Hostname line (replaces hidden full URL) for fast scanning.
+  const hostSpan = document.createElement('span');
+  hostSpan.className = 'bm-host muted';
+  try {
+    hostSpan.textContent = node.url ? new URL(node.url).hostname : '';
+  } catch {
+    hostSpan.textContent = (node.url || '').replace(/^https?:\/\//, '').slice(0, 42);
+  }
+  hostSpan.title = node.url || '';
+  // Move picker trigger — persistent, not a 64px select.
   const moveWrap = document.createElement('span');
   moveWrap.className = 'move-wrap';
-  const sel = document.createElement('select');
-  sel.className = 'move-select';
-  sel.setAttribute('aria-label', 'Move "' + (node.title || 'bookmark') + '" to folder');
-  sel.title = 'Move to… (or drag to folder)';
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = '↪';
-  sel.appendChild(placeholder);
-  folderOptions.forEach((opt: FolderOption) => {
-    if (opt.id === node.parentId) return; // no need to move to current folder
-    const o = document.createElement('option');
-    o.value = opt.id;
-    // Indent by depth so hierarchy is readable in the dropdown.
-    o.textContent = '─'.repeat(opt.depth) + ' ' + opt.path;
-    sel.appendChild(o);
+  const moveBtn = document.createElement('button');
+  moveBtn.type = 'button';
+  moveBtn.className = 'move-btn';
+  moveBtn.textContent = '↪ Move';
+  moveBtn.title = 'Move to folder… (or drag to folder)';
+  moveBtn.setAttribute('aria-label', 'Move "' + (node.title || 'bookmark') + '" to folder');
+  moveBtn.addEventListener('click', (e: Event) => {
+    e.stopPropagation();
+    openMovePicker(moveBtn, node.id, node.parentId);
   });
-  sel.value = '';
-  sel.addEventListener('change', () => {
-    const dest = sel.value;
-    if (!dest) return;
-    moveNode(node.id, dest)
-      .then(() => {
-        expandedFolders.add(dest);
-        refreshTree();
-        refreshCategories();
-      })
-      .catch((err: Error) => {
-        $('treeError').textContent = err.message;
-      });
-  });
-  // Prevent row drag when interacting with the select.
-  sel.addEventListener('mousedown', (e: Event) => e.stopPropagation());
-  sel.addEventListener('click', (e: Event) => e.stopPropagation());
-  moveWrap.appendChild(sel);
-
+  moveWrap.appendChild(moveBtn);
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'mini-btn danger del-btn';
   del.textContent = '✕';
   del.title = 'Delete bookmark';
+  del.setAttribute('aria-label', 'Delete "' + (node.title || node.url || 'bookmark') + '"');
   del.addEventListener('click', (e: Event) => {
     e.stopPropagation();
-    if (!window.confirm('Delete "' + (node.title || node.url || 'bookmark') + '"?')) return;
-    deleteBookmark(node.id)
-      .then(() => {
-        refreshTree();
-        refreshCategories();
-      })
-      .catch((err: Error) => {
-        $('treeError').textContent = err.message;
-      });
+    openDeleteDialog(node, false);
   });
-
+  // Keep row click-opening on title link only; drag handle handled by draggable row.
+  row.addEventListener('click', (e: Event) => {
+    // Prevent accidental navigation when clicking non-link areas.
+    if ((e.target as HTMLElement).closest('a, button')) return;
+  });
   // Drag source for bookmarks.
   row.addEventListener('dragstart', (e: DragEvent) => {
     dragId = node.id;
@@ -754,11 +1222,10 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
       .querySelectorAll('.drag-over')
       .forEach((el: Element) => el.classList.remove('drag-over'));
   });
-
   row.appendChild(handle);
   row.appendChild(icon);
   row.appendChild(link);
-  row.appendChild(urlSpan);
+  row.appendChild(hostSpan);
   row.appendChild(moveWrap);
   row.appendChild(del);
   return row;
@@ -847,6 +1314,78 @@ function showPreview(plan: OrganizePlan | null): void {
     plan && plan.operations ? plan.operations.length === 0 : true;
 }
 
+// Keyboard + roving-focus navigation for the tree (WAI-ARIA tree pattern).
+function handleTreeKeydown(e: KeyboardEvent): void {
+  const target = e.target as HTMLElement;
+  if (!target.closest || !target.closest('#bookmarkTree')) return;
+  // Ignore keys inside buttons/inputs inside the tree.
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'SELECT' ||
+    (target.tagName === 'BUTTON' && target.classList.contains('mini-btn'))
+  ) {
+    // Still allow Esc and typing context to pass through.
+    if (e.key !== 'Escape') return;
+  }
+  const current = target.closest('[role="treeitem"]') as HTMLElement | null;
+  const items = getVisibleTreeItems();
+  if (!current || items.length === 0) return;
+  const idx = items.indexOf(current);
+  if (e.key === 'ArrowDown' && idx < items.length - 1) {
+    e.preventDefault();
+    items[idx + 1].focus();
+  } else if (e.key === 'ArrowUp' && idx > 0) {
+    e.preventDefault();
+    items[idx - 1].focus();
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    items[0].focus();
+  } else if (e.key === 'End') {
+    e.preventDefault();
+    items[items.length - 1].focus();
+  } else if (e.key === 'ArrowRight') {
+    // Expand if folder, else focus first child.
+    e.preventDefault();
+    const folderId = current.getAttribute('data-tree-id');
+    if (folderId && isFolderNode(findNode(lastTree, folderId) || ({} as ChromeBookmarkNode))) {
+      if (!expandedFolders.has(folderId)) {
+        expandedFolders.add(folderId);
+        // Restore focus after re-render.
+        renderBookmarkTree();
+        const el = $('bookmarkTree').querySelector(
+          '[data-tree-id="' + folderId + '"]',
+        ) as HTMLElement | null;
+        if (el) el.focus();
+        return;
+      }
+      const next = items[idx + 1];
+      if (next) next.focus();
+    }
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    const folderId = current.getAttribute('data-tree-id');
+    if (folderId && expandedFolders.has(folderId)) {
+      expandedFolders.delete(folderId);
+      renderBookmarkTree();
+      const el = $('bookmarkTree').querySelector(
+        '[data-tree-id="' + folderId + '"]',
+      ) as HTMLElement | null;
+      if (el) el.focus();
+      return;
+    }
+    // Focus parent folder.
+    if (folderId) {
+      const parentId = findParentId(lastTree, folderId);
+      if (parentId) {
+        const el = $('bookmarkTree').querySelector(
+          '[data-tree-id="' + parentId + '"]',
+        ) as HTMLElement | null;
+        if (el) el.focus();
+      }
+    }
+  }
+}
+
 // Wire all buttons to background calls; also refresh on tab-switch style updates.
 function bind(): void {
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
@@ -929,27 +1468,148 @@ function bind(): void {
     refreshBtn.addEventListener('click', () => {
       refreshTree();
     });
+  const expandBtn = $('expandAllBtn') as HTMLButtonElement | null;
+  if (expandBtn) expandBtn.addEventListener('click', expandAllFolders);
+  const collapseBtn = $('collapseAllBtn') as HTMLButtonElement | null;
+  if (collapseBtn) collapseBtn.addEventListener('click', collapseAllFolders);
   const search = $('treeSearch') as HTMLInputElement | null;
+  const clearSearchBtn = $('clearSearchBtn') as HTMLButtonElement | null;
   if (search)
     search.addEventListener('input', () => {
-      treeFilter = (search.value || '').trim();
-      // When filtering, force-expand all folders so matches are visible.
+      const next = (search.value || '').trim();
+      // Snapshot pre-filter expansion once, restore when filter clears.
+      if (next && !preFilterExpanded) {
+        preFilterExpanded = new Set(expandedFolders);
+      }
+      if (!next && preFilterExpanded) {
+        expandedFolders.clear();
+        preFilterExpanded.forEach((id: string) => expandedFolders.add(id));
+        preFilterExpanded = null;
+      }
+      treeFilter = next;
+      // During filtering, derive expansion from matches without polluting expandedFolders.
+      // We expand by touching the set temporarily only while filtering is active is handled in render.
+      // For immediate visibility, temporarily add matching ancestors.
       if (treeFilter) {
         const walk = (n: ChromeBookmarkNode): void => {
-          if (n.type === 'folder') expandedFolders.add(n.id);
+          if (treeFilter && subtreeMatches(n, treeFilter) && isFolderNode(n) && n.id !== '0')
+            expandedFolders.add(n.id);
           (n.children || []).forEach(walk);
         };
         (lastTree || []).forEach(walk);
       }
       renderBookmarkTree();
     });
-  const bucketSel = $('bucketSelect') as HTMLSelectElement | null;
-  if (bucketSel)
-    bucketSel.addEventListener('change', () => {
-      const v = bucketSel.value as 'all' | 'account' | 'device';
-      bucketFilter = v === 'account' || v === 'device' ? v : 'all';
-      renderBookmarkTree();
+  if (search)
+    search.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        search.value = '';
+        treeFilter = '';
+        if (preFilterExpanded) {
+          expandedFolders.clear();
+          preFilterExpanded.forEach((id: string) => expandedFolders.add(id));
+          preFilterExpanded = null;
+        }
+        renderBookmarkTree();
+      }
     });
+  if (clearSearchBtn)
+    clearSearchBtn.addEventListener('click', () => {
+      if (!search) return;
+      search.value = '';
+      treeFilter = '';
+      if (preFilterExpanded) {
+        expandedFolders.clear();
+        preFilterExpanded.forEach((id: string) => expandedFolders.add(id));
+        preFilterExpanded = null;
+      }
+      renderBookmarkTree();
+      search.focus();
+    });
+  // Segmented bucket control (replaces dropdown).
+  const segBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.seg-btn'));
+  const setBucket = (filter: 'all' | 'account' | 'device'): void => {
+    bucketFilter = filter;
+    segBtns.forEach((b: HTMLButtonElement) => {
+      const active = b.dataset.filter === filter;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    const hint = $('bucketHint') as HTMLElement | null;
+    if (hint) {
+      hint.textContent =
+        filter === 'all'
+          ? 'All — show both buckets'
+          : filter === 'account'
+            ? 'Account (synced)'
+            : 'Device (local)';
+    }
+    renderBookmarkTree();
+  };
+  segBtns.forEach((b: HTMLButtonElement) =>
+    b.addEventListener('click', () => setBucket(b.dataset.filter as 'all' | 'account' | 'device')),
+  );
+  // Tree keyboard navigation.
+  const treeEl = $('bookmarkTree') as HTMLElement | null;
+  if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
+  // Dialogs: create-folder + delete-confirm.
+  const createForm = $('createFolderForm') as HTMLFormElement | null;
+  const createCancel = $('createFolderCancel') as HTMLButtonElement | null;
+  if (createForm)
+    createForm.addEventListener('submit', (e: Event) => {
+      e.preventDefault();
+      confirmCreateFolder();
+    });
+  if (createCancel) createCancel.addEventListener('click', closeCreateFolderDialog);
+  const deleteCancel = $('deleteCancel') as HTMLButtonElement | null;
+  const deleteConfirm = $('deleteConfirm') as HTMLButtonElement | null;
+  if (deleteCancel) deleteCancel.addEventListener('click', closeDeleteDialog);
+  if (deleteConfirm) deleteConfirm.addEventListener('click', confirmDelete);
+  // Clicking the backdrop (the <dialog> itself) dismisses both dialogs.
+  const createDlg = $('createFolderDialog') as HTMLDialogElement | null;
+  const deleteDlg = $('deleteDialog') as HTMLDialogElement | null;
+  if (createDlg)
+    createDlg.addEventListener('click', (e: MouseEvent) => {
+      if (e.target === createDlg) closeCreateFolderDialog();
+    });
+  if (deleteDlg)
+    deleteDlg.addEventListener('click', (e: MouseEvent) => {
+      if (e.target === deleteDlg) closeDeleteDialog();
+    });
+  // Keep pending state in sync when the user closes with Esc or backdrop.
+  if (createDlg)
+    createDlg.addEventListener('close', () => {
+      pendingCreateParentId = null;
+    });
+  if (deleteDlg)
+    deleteDlg.addEventListener('close', () => {
+      pendingDeleteNode = null;
+    });
+  // Toast close.
+  const toastClose = $('toastCloseBtn') as HTMLButtonElement | null;
+  if (toastClose) toastClose.addEventListener('click', hideToast);
+  // Move picker: dedicated close button.
+  const moveClose = $('movePickerClose') as HTMLButtonElement | null;
+  if (moveClose) moveClose.addEventListener('click', closeMovePicker);
+  // Move picker scrim + outside-click + Escape (bound once, not per open).
+  const scrim = $('movePickerScrim') as HTMLElement | null;
+  if (scrim) scrim.addEventListener('click', closeMovePicker);
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape') closeMovePicker();
+  });
+  document.addEventListener(
+    'click',
+    (e: MouseEvent) => {
+      const picker = $('movePicker') as HTMLElement | null;
+      if (!picker || picker.hidden) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('#movePicker')) return;
+      if (target.closest('.move-btn')) return;
+      closeMovePicker();
+    },
+    false,
+  );
   // chrome.runtime.onMessage hears background notifyPanel pings (e.g. shortcut capture).
   chrome.runtime.onMessage.addListener((msg: BackgroundNotification) => {
     if (msg && msg.type === 'PENDING_UPDATED') {

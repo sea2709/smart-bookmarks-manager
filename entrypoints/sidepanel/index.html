@@ -17,27 +17,78 @@
         </summary>
         <div class="section-body browse-body">
           <div class="toolbar">
-            <input
-              id="treeSearch"
-              type="search"
-              placeholder="Filter titles or URLs…"
-              aria-label="Filter bookmarks"
-            />
+            <div class="search-wrap">
+              <input
+                id="treeSearch"
+                type="search"
+                placeholder="Filter titles or URLs…"
+                aria-label="Filter bookmarks"
+                autocomplete="off"
+              />
+              <button
+                id="clearSearchBtn"
+                type="button"
+                class="clear-search"
+                title="Clear filter"
+                aria-label="Clear filter"
+                hidden
+              >
+                ✕
+              </button>
+            </div>
+            <span id="searchCount" class="search-count" aria-live="polite"></span>
             <button id="refreshTreeBtn" type="button" title="Reload bookmark tree">↻</button>
           </div>
           <div class="toolbar bucket-row">
-            <label class="bucket-label" for="bucketSelect">Buckets:</label>
-            <select id="bucketSelect" aria-label="Filter by bookmark bucket">
-              <option value="all">All — show both buckets</option>
-              <option value="account">In my Google account (synced)</option>
-              <option value="device">Only on this device (local)</option>
-            </select>
+            <div class="segmented" role="tablist" aria-label="Filter by bookmark bucket">
+              <button
+                type="button"
+                class="seg-btn is-active"
+                data-filter="all"
+                role="tab"
+                aria-selected="true"
+                id="bucket-all"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-filter="account"
+                role="tab"
+                aria-selected="false"
+                id="bucket-account"
+                title="In my Google account (synced)"
+              >
+                Account
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-filter="device"
+                role="tab"
+                aria-selected="false"
+                id="bucket-device"
+                title="Only on this device (local)"
+              >
+                Device
+              </button>
+            </div>
+            <span class="bucket-hint muted" id="bucketHint">All — show both buckets</span>
           </div>
-          <p class="hint">
-            Buckets: In my Google account (synced) vs Only on this device (local). Drag a bookmark
-            onto a folder to move it. Use ↪ Move ▾ or ✕ Delete on each item.
-          </p>
-          <div id="bookmarkTree" class="tree" aria-live="polite"></div>
+          <div class="toolbar">
+            <button id="expandAllBtn" type="button" class="toolbar-btn">Expand all</button>
+            <button id="collapseAllBtn" type="button" class="toolbar-btn">Collapse all</button>
+            <span class="muted hint-inline">Drag onto a folder to move</span>
+          </div>
+          <div
+            id="bookmarkTree"
+            class="tree"
+            role="tree"
+            aria-label="Bookmark hierarchy"
+            aria-live="polite"
+            aria-multiselectable="false"
+          ></div>
           <p id="treeError" class="error" role="alert"></p>
         </div>
       </details>
@@ -109,6 +160,66 @@
         </div>
       </details>
     </main>
+
+    <!-- New folder dialog — inline creation instead of window.prompt -->
+    <dialog id="createFolderDialog" aria-labelledby="createFolderTitle">
+      <form method="dialog" id="createFolderForm">
+        <h3 id="createFolderTitle">New folder</h3>
+        <p class="muted" id="createFolderHint"></p>
+        <label for="createFolderInput">Folder name</label>
+        <input id="createFolderInput" type="text" placeholder="e.g. Learning" required />
+        <p id="createFolderError" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="createFolderCancel" class="btn-secondary">Cancel</button>
+          <button type="submit" id="createFolderConfirm">Create</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Delete confirm dialog — replaces window.confirm -->
+    <dialog id="deleteDialog" aria-labelledby="deleteTitle">
+      <form method="dialog" id="deleteForm">
+        <h3 id="deleteTitle">Delete?</h3>
+        <p id="deleteText" class="muted"></p>
+        <p id="deleteError" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="deleteCancel" class="btn-secondary">Cancel</button>
+          <button type="button" id="deleteConfirm" class="btn-danger">Delete</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Move picker popover — replaces 64px select pill -->
+    <div id="movePickerScrim" class="scrim" hidden></div>
+    <div id="movePicker" class="move-picker" hidden role="dialog" aria-label="Move to folder">
+      <div class="move-picker-header">
+        <strong>Move to folder</strong>
+        <button
+          id="movePickerClose"
+          type="button"
+          class="move-picker-close"
+          title="Close"
+          aria-label="Close move picker"
+        >
+          ✕
+        </button>
+      </div>
+      <input
+        id="movePickerSearch"
+        type="search"
+        placeholder="Search folders…"
+        aria-label="Search folders"
+      />
+      <div id="movePickerList" class="move-picker-list"></div>
+    </div>
+
+    <!-- Undo toast -->
+    <div id="undoToast" class="toast" hidden role="status" aria-live="polite">
+      <span id="toastMessage"></span>
+      <button id="toastUndoBtn" type="button">Undo</button>
+      <button id="toastCloseBtn" type="button" aria-label="Dismiss">✕</button>
+    </div>
+
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
