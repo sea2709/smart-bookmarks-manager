@@ -1,12 +1,10 @@
-/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + organize/capture (4). */
+/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + verify (4). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
 import { analyzeTree, buildDuplicateInfo, filterTreeByBucket } from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
 import { $, send } from '../../lib/panel';
 
-// Last previewed organize plan awaiting Apply; cleared after apply or empty preview.
-let lastPlan: OrganizePlan | null = null;
 // Last pending-verify ticket shown; kept for UI consistency.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 let cachedPending: PendingVerification | null = null;
@@ -2067,7 +2065,7 @@ function submitChatMessage(text: string): void {
     });
 }
 
-// Apply the previewed chat plan, then refresh Browse + Organize panels.
+// Apply the previewed chat plan, then refresh Browse and Verify panels.
 function applyPendingChatPlan(): void {
   if (!pendingChatPlan) return;
   const plan = pendingChatPlan;
@@ -3870,7 +3868,7 @@ function handleRunAudit(): void {
     });
 }
 
-/* ---------- Existing organize/capture/verify helpers (unchanged contracts) ---------- */
+/* ---------- Capture/verify helpers (organizing lives in Bookmark chat) ---------- */
 
 // Open the Options page; keeps settings out of the narrow side panel.
 function openOptionsPage(): void {
@@ -3878,15 +3876,8 @@ function openOptionsPage(): void {
   chrome.runtime.openOptionsPage().catch(() => {});
 }
 
-// Render category list and the Move-elsewhere dropdown from the latest categories.
+// Render the Verify "Move elsewhere" dropdown from the latest categories.
 function renderCategories(cats: Category[]): void {
-  const ul = $('categories') as HTMLUListElement;
-  ul.innerHTML = '';
-  (cats || []).forEach((c: Category) => {
-    const li = document.createElement('li');
-    li.textContent = c.title;
-    ul.appendChild(li);
-  });
   const sel = $('moveSelect') as HTMLSelectElement;
   sel.innerHTML = '';
   (cats || []).forEach((c: Category) => {
@@ -3897,7 +3888,7 @@ function renderCategories(cats: Category[]): void {
   });
 }
 
-// Re-fetch categories from the background after capture/organize/verify changes.
+// Re-fetch categories from the background after capture/chat/verify changes.
 function refreshCategories(): void {
   send({ type: 'GET_CATEGORIES' }).then((r: PanelResponse) => {
     if (r && r.ok) renderCategories(r.categories || []);
@@ -3908,11 +3899,14 @@ function refreshCategories(): void {
 function renderPending(p: PendingVerification | null): void {
   cachedPending = p || null;
   const card = $('verifyCard');
+  const empty = $('verifyEmpty');
   if (!p) {
     card.hidden = true;
+    if (empty) empty.hidden = false;
     return;
   }
   card.hidden = false;
+  if (empty) empty.hidden = true;
   $('verifyText').textContent = 'Moved "' + p.title + '" to ' + p.targetParentName + '.';
   $('verifyReason').textContent = (p.source ? '[' + p.source + '] ' : '') + (p.reason || '');
 }
@@ -3922,22 +3916,6 @@ function refreshPending(): void {
   send({ type: 'GET_PENDING' }).then((r: PanelResponse) => {
     renderPending(r && r.ok ? r.pending || null : null);
   });
-}
-
-// Show the organize preview diff and enable Apply only when there are operations.
-function showPreview(plan: OrganizePlan | null): void {
-  lastPlan = plan && plan.operations ? plan : null;
-  const pre = $('organizePreview');
-  if (!lastPlan) {
-    pre.hidden = true;
-    ($('applyBtn') as HTMLButtonElement).disabled = true;
-    return;
-  }
-  pre.hidden = false;
-  pre.textContent =
-    JSON.stringify(plan, null, 2) + (plan && plan.note ? '\n\nNote: ' + plan.note : '');
-  ($('applyBtn') as HTMLButtonElement).disabled =
-    plan && plan.operations ? plan.operations.length === 0 : true;
 }
 
 // Keyboard + roving-focus navigation for the tree (WAI-ARIA tree pattern).
@@ -4012,43 +3990,9 @@ function handleTreeKeydown(e: KeyboardEvent): void {
   }
 }
 
-// Wire all buttons to background calls; also refresh on tab-switch style updates.
+// Wire all buttons to background calls; organizing lives in Bookmark chat, verify lives here.
 function bind(): void {
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
-  ($('refreshCats') as HTMLButtonElement).addEventListener('click', () => {
-    refreshCategories();
-  });
-  ($('previewBtn') as HTMLButtonElement).addEventListener('click', () => {
-    $('organizeError').textContent = '';
-    const prompt = ($('organizePrompt') as HTMLTextAreaElement).value.trim();
-    if (!prompt) {
-      $('organizeError').textContent = 'Type a prompt first.';
-      return;
-    }
-    send({ type: 'ORGANIZE_PREVIEW', userPrompt: prompt }).then((r: PanelResponse) => {
-      if (!r.ok) {
-        $('organizeError').textContent = r.error || 'preview failed';
-        return;
-      }
-      showPreview(r.plan || null);
-    });
-  });
-  ($('applyBtn') as HTMLButtonElement).addEventListener('click', () => {
-    if (!lastPlan) return;
-    $('organizeError').textContent = '';
-    send({ type: 'APPLY_ORGANIZE', plan: lastPlan }).then((r: PanelResponse) => {
-      if (!r.ok) {
-        $('organizeError').textContent = r.error || 'apply failed';
-        return;
-      }
-      $('organizeError').textContent =
-        'Applied ' + (r.result ? r.result.applied : 0) + ' operation(s).';
-      showPreview(null);
-      refreshCategories();
-      refreshTree();
-      refreshPending();
-    });
-  });
   ($('keepBtn') as HTMLButtonElement).addEventListener('click', () => {
     $('verifyError').textContent = '';
     send({ type: 'KEEP_PENDING' }).then((r: PanelResponse) => {

@@ -1,6 +1,6 @@
 # Smart Bookmarks
 
-Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks, organize by prompt, and audit — all from the side panel, with rule-based fallback when offline.
+Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks to organize them, verify placement, and audit — all from the side panel, with rule-based fallback when offline.
 
 ## Load unpacked
 
@@ -52,11 +52,10 @@ Deterministic scan of the live bookmark tree (no model needed).
 - **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) with per-op error handling and undo.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 
-### 4. ✨ Organize
+### 4. ✅ Verify placement
 
 - **Verify placement:** after a capture auto-move, shows `Moved to {folder} — Keep / Undo / Move elsewhere` (with reason, confidence, and source).
-- **Organize with prompt:** freeform natural-language prompt → Preview → Apply preview. Supports `create_folder`, `rename_folder`, `move_bookmark` (bulk, with `clientName`/`parentRef` for create-then-move). Preview diff is required before apply.
-- **Categories (one level):** live list of classifier categories with Refresh categories.
+- Organizing lives in **Bookmark chat** — ask it to create, move, or rename folders and bookmarks; review the preview before applying.
 
 ### Capture (shortcut)
 
@@ -91,7 +90,6 @@ When Muse Ember is unreachable or unconfigured:
 
 - **Capture:** rule-based placement (`classifyByRules`) — token overlap plus heuristics for dev/news/video, else `Inbox`.
 - **Chat:** rule-based handler (`planChatFallback`) — regex-parsed `create folder`, `create bookmark`, `rename`, `move`, `delete` plus Q&A (`how many`, `list`, `duplicates`, `overview`).
-- **Organize:** no-op plan with note `Offline: organize requires Muse Ember` (avoids guessing bulk moves).
 
 ## Develop (TypeScript + WXT)
 
@@ -119,21 +117,21 @@ Run `npm run typecheck && npm run lint && npm run format:check` before submittin
 
 - `wxt.config.ts` — WXT config with MV3 manifest, permissions, host_permissions, and `capture-tab` shortcut, dev server on `localhost:3000`, sourcemaps in dev.
 - `entrypoints/background/index.ts` — MV3 service worker: capture, dedupe, auto-move, verify plumbing, `chrome.commands`, `chrome.action` → sidePanel, `chrome.bookmarks` sync events.
-- `entrypoints/background/messages.ts` — panel → background router (`CAPTURE`, `GET_SETTINGS`, `SAVE_SETTINGS`, `ORGANIZE_PREVIEW`, `APPLY_ORGANIZE`, `CHAT_PREVIEW`, `APPLY_CHAT_PLAN`, `RUN_AUDIT`, `GET_BOOKMARK_TREE`, `MOVE_BOOKMARK`, `CREATE_FOLDER`, `DELETE_BOOKMARK`, `DELETE_FOLDER`, `MOVE_PENDING`, etc.)
+- `entrypoints/background/messages.ts` — panel → background router (`CAPTURE`, `GET_SETTINGS`, `SAVE_SETTINGS`, `CHAT_PREVIEW`, `APPLY_CHAT_PLAN`, `RUN_AUDIT`, `GET_BOOKMARK_TREE`, `MOVE_BOOKMARK`, `CREATE_FOLDER`, `DELETE_BOOKMARK`, `DELETE_FOLDER`, `MOVE_PENDING`, etc.)
 - `entrypoints/background/capture.ts` — capture flow: tab → classify → move/create → pending-verify ticket.
 - `entrypoints/background/classify.ts` — active tab lookup, excerpt fetch, Muse vs. fallback pick.
 - `entrypoints/background/bookmarks.ts` — `chrome.bookmarks` wrappers (list categories, tree, CRUD, duplicate info, folder options).
 - `entrypoints/background/analyze.ts` — runs the deterministic audit.
-- `entrypoints/background/organize.ts` — applies previewed organize/chat plans in order (`clientName` for create-then-move, `parentRef` for nested).
+- `entrypoints/background/organize.ts` — applies previewed chat plans in order (`clientName` for create-then-move, `parentRef` for nested).
 - `entrypoints/background/storage.ts` — `chrome.storage.local` helpers and panel notifications (`TREE_CHANGED`, `PENDING_UPDATED`).
 - `lib/types.d.ts` — shared types for storage, classification, audit, chat, and messaging (type-only).
 - `lib/defaults.ts` — storage keys, build-time API base URL/model, fallback folder, default classifier prompt.
-- `lib/muse_client.ts` — Muse Ember cloud client (OpenAI Responses API via `openai` SDK, `dangerouslyAllowBrowser`, `json_object` format): `classify`, `planOrganize`, `planChat`, `testConnection`.
+- `lib/muse_client.ts` — Muse Ember cloud client (OpenAI Responses API via `openai` SDK, `dangerouslyAllowBrowser`, `json_object` format): `classify`, `planChat`, `testConnection`.
 - `lib/analysis.ts` — deterministic audit: `analyzeTree`, `normalizeUrl`, `cleanUrlWithNoTracking`, `buildDuplicateInfo`, domain stats.
-- `lib/fallback.ts` — rule-based fallbacks for classify, organize, and chat when offline.
+- `lib/fallback.ts` — rule-based fallbacks for classify and chat when offline.
 - `lib/excerpt.ts` — on-demand excerpt extractor run via `chrome.scripting` at capture time.
 - `lib/panel.ts` — shared DOM + `chrome.runtime.sendMessage` helpers for side panel and options.
-- `entrypoints/sidepanel/` — side-panel UI (`index.html`, `main.ts`, `style.css`): Browse hierarchy, Bookmark chat, Analyze & Cleanup, Organize + Verify, create-folder/delete dialogs, move picker, undo toast.
+- `entrypoints/sidepanel/` — side-panel UI (`index.html`, `main.ts`, `style.css`): Browse hierarchy, Bookmark chat, Analyze & Cleanup, Verify placement, create-folder/delete dialogs, move picker, undo toast.
 - `entrypoints/options/` — extension Options page (`index.html`, `main.ts`, `style.css`): API key + classifier prompt.
 - `tools/` — demo seeders (`seed-console.js`, `seed-random-bookmarks.ts`).
 - `PROJECT.md` — accepted scope and done-means (Draft).

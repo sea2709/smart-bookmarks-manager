@@ -1,7 +1,7 @@
-// Background message router: side-panel requests (capture/settings/organize/verify/tree).
+// Background message router: side-panel requests (capture/settings/chat/verify/tree).
 import { API_BASE_URL, MUSE_MODEL, STORAGE_KEYS as K } from '../../lib/defaults';
 import { filterTreeByBucket } from '../../lib/analysis';
-import { planChatFallback, planOrganizeFallback } from '../../lib/fallback';
+import { planChatFallback } from '../../lib/fallback';
 import { MuseClient } from '../../lib/muse_client';
 import {
   buildChatSnapshot,
@@ -15,10 +15,10 @@ import {
 } from './bookmarks';
 import { captureActiveTab } from './capture';
 import { runAudit } from './analyze';
-import { applyChatPlan, applyOrganizePlan } from './organize';
+import { applyChatPlan } from './organize';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
-// Route side-panel requests (capture/settings/organize/verify) and reply via sendResponse.
+// Route side-panel requests (capture/settings/chat/verify) and reply via sendResponse.
 export function onMessage(
   msg: any,
   _sender: chrome.runtime.MessageSender,
@@ -135,75 +135,6 @@ export function onMessage(
         },
       );
     }
-    if (msg.type === 'ORGANIZE_PREVIEW') {
-      return ensureDefaults()
-        .then(() => {
-          return Promise.all([storageGet([K.apiKey]), listCategories()]);
-        })
-        .then((r: [StoredSettings, Category[]]) => {
-          const settings = r[0],
-            cats = r[1];
-          const client = new MuseClient({
-            apiKey: settings[K.apiKey],
-            baseUrl: API_BASE_URL,
-            model: MUSE_MODEL,
-          });
-          if (!client.isConfigured())
-            return sendResponse({ ok: true, plan: planOrganizeFallback(msg.userPrompt) });
-          return new Promise<BookmarkSummary[]>((resolve, reject) => {
-            chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
-              if (chrome.runtime.lastError)
-                return reject(new Error(chrome.runtime.lastError.message));
-              const nodes = tree as unknown as ChromeBookmarkNode[];
-              const out: BookmarkSummary[] = [];
-              // Walk helpers keep all Chrome fields so the planner sees the full node.
-              const walk = (n: ChromeBookmarkNode): void => {
-                if (n.type === 'bookmark')
-                  out.push({
-                    id: n.id,
-                    title: n.title,
-                    url: n.url,
-                    parentId: n.parentId,
-                    index: n.index,
-                    dateAdded: n.dateAdded,
-                    dateGroupModified: n.dateGroupModified,
-                    dateLastUsed: n.dateLastUsed,
-                    folderType: n.folderType,
-                    syncing: n.syncing,
-                    unmodifiable: n.unmodifiable,
-                  });
-                (n.children || []).forEach(walk);
-              };
-              walk((nodes && nodes[0]) || ({ children: [] } as unknown as ChromeBookmarkNode));
-              resolve(out);
-            });
-          })
-            .then((bookmarks: BookmarkSummary[]) => {
-              return client.planOrganize({
-                userPrompt: msg.userPrompt,
-                categories: cats,
-                bookmarks: bookmarks.slice(0, 200),
-              });
-            })
-            .then(
-              (plan: OrganizePlan) => {
-                sendResponse({ ok: true, plan: plan });
-              },
-              (e: Error) => {
-                sendResponse({ ok: false, error: e.message });
-              },
-            );
-        });
-    }
-    if (msg.type === 'APPLY_ORGANIZE')
-      return applyOrganizePlan(msg.plan).then(
-        (r: { applied: number }) => {
-          sendResponse({ ok: true, result: r });
-        },
-        (e: Error) => {
-          sendResponse({ ok: false, error: e.message });
-        },
-      );
     if (msg.type === 'TEST_CONNECTION')
       return storageGet([K.apiKey]).then((s: StoredSettings) => {
         const client = new MuseClient({

@@ -69,16 +69,6 @@ export function classifyByRules(input: ClassifyInput): ClassifyResult {
   };
 }
 
-// Build a no-op organize plan so the UI can explain offline state instead of failing.
-// Organize fallback is intentionally conservative: offline organize does not guess bulk moves.
-export function planOrganizeFallback(_userPrompt: string): OrganizePlan {
-  return {
-    operations: [],
-    note: 'Offline: organize requires Muse Ember. Enter a key and try again.',
-    source: 'fallback',
-  };
-}
-
 // Lowercase a string for fuzzy name matching; strips surrounding quotes.
 function cleanQuery(s: string): string {
   return String(s || '')

@@ -50,27 +50,6 @@ interface ClassifyResult {
   source: 'muse' | 'fallback';
 }
 
-/* Bulk organize ops the model may propose; applied in order after preview. */
-interface CreateFolderOp {
-  op: 'create_folder';
-  name: string;
-  clientName?: string;
-  parentId?: string;
-  parentRef?: string;
-}
-interface RenameFolderOp {
-  op: 'rename_folder';
-  folderId: string;
-  newName: string;
-}
-interface MoveBookmarkOp {
-  op: 'move_bookmark';
-  bookmarkId: string;
-  toFolderId?: string;
-  toFolderRef?: string;
-}
-type OrganizeOp = CreateFolderOp | RenameFolderOp | MoveBookmarkOp;
-
 /* Chat ops — full CRUD for folders and bookmarks, applied in order after preview. */
 interface ChatCreateFolderOp {
   op: 'create_folder';
@@ -142,14 +121,7 @@ interface BookmarkChatPlan {
   source?: string;
 }
 
-/* Previewed organize plan: operations plus an advisory note for the UI. */
-interface OrganizePlan {
-  operations: OrganizeOp[];
-  note?: string;
-  source?: string;
-}
-
-/* Flat bookmark summary the organize planner sees (up to 200 per preview); mirrors Chrome fields. */
+/* Flat bookmark summary the chat planner sees (up to 300 per preview); mirrors Chrome fields. */
 interface BookmarkSummary {
   id: string;
   title: string;
@@ -280,8 +252,6 @@ type PanelRequest =
   | { type: 'KEEP_PENDING' }
   | { type: 'UNDO_PENDING' }
   | { type: 'MOVE_PENDING'; toFolderId: string }
-  | { type: 'ORGANIZE_PREVIEW'; userPrompt: string }
-  | { type: 'APPLY_ORGANIZE'; plan: OrganizePlan }
   | { type: 'TEST_CONNECTION' }
   | { type: 'GET_BOOKMARK_TREE' }
   | { type: 'MOVE_BOOKMARK'; bookmarkId: string; newParentId: string }
@@ -311,7 +281,6 @@ interface PanelResponse {
   pending?: PendingVerification | null;
   settings?: StoredSettings;
   categories?: Category[];
-  plan?: OrganizePlan;
   chatPlan?: BookmarkChatPlan;
   result?: { applied: number; errors?: string[] };
   tree?: ChromeBookmarkNode[];
@@ -349,13 +318,6 @@ interface DuplicateInfo {
   groups: DuplicateGroup[];
 }
 
-/* Organize planning input: prompt plus current folders and a bookmark sample. */
-interface PlanOrganizeInput {
-  userPrompt: string;
-  categories: Category[];
-  bookmarks: BookmarkSummary[];
-}
-
 /* Input for the bookmark chat — history plus a compact bookmark-tree snapshot. */
 interface PlanChatInput {
   history: BookmarkChatTurn[];
@@ -370,7 +332,6 @@ interface PlanChatInput {
 interface MuseClientInstance {
   isConfigured(): boolean;
   classify(input: ClassifyInput, classifierPrompt: string): Promise<ClassifyResult>;
-  planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan>;
   planChat(input: PlanChatInput): Promise<BookmarkChatPlan>;
   testConnection(): Promise<{ ok: true }>;
 }

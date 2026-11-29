@@ -97,31 +97,6 @@ export class MuseClient {
     });
   }
 
-  // Ask Muse for a bulk organize plan (create/rename/move ops) from a user prompt.
-  planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan> {
-    const user = [
-      'User organize prompt: ' + input.userPrompt,
-      'Existing categories (one level): ' +
-        JSON.stringify(
-          (input.categories || []).map((c: Category) => {
-            return { id: c.id, name: c.title };
-          }),
-        ),
-      'Bookmarks (sample up to 200): ' + JSON.stringify(input.bookmarks || []),
-      'Return JSON only: {"operations":[...]}',
-      'Ops: {"op":"create_folder","name":"..."}, {"op":"rename_folder","folderId":"...","newName":"..."}, {"op":"move_bookmark","bookmarkId":"...","toFolderId":"..."}',
-      'Use existing ids where possible. To create a folder and move items into it, emit create_folder with a clientName, later ops may reference that clientName as toFolderRef. Keep moves minimal and reversible.',
-    ].join('\n');
-    return this._fetchResponse(
-      'You are a bookmark organizer. Plan bookmark organize operations and return strict JSON only.',
-      [{ role: 'user', content: user }],
-    ).then((data: any) => {
-      const parsed = this._parseJson(data);
-      const ops = Array.isArray(parsed.operations) ? (parsed.operations as OrganizeOp[]) : [];
-      return { operations: ops, note: parsed.note || '', source: 'muse' };
-    });
-  }
-
   // Chat with the bookmark tree — answers questions and proposes CRUD actions in one JSON reply.
   // Scoped to bucket ("In my Google account" vs "Only on this device" vs both); uses precomputed duplicates as ground truth.
   planChat(input: PlanChatInput): Promise<BookmarkChatPlan> {

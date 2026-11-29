@@ -17,7 +17,7 @@ body {
   gap: 12px;
 }
 
-/* --- Three collapsible sections (Browse + Chat + Organize) --- */
+/* --- Four collapsible sections (Browse + Chat + Analyze + Verify) --- */
 .section {
   background: #fff;
   border: 1px solid #e3e6eb;
@@ -614,7 +614,6 @@ button:disabled {
   cursor: default;
 }
 #undoBtn,
-#refreshCats,
 #openSettingsBtn {
   background: #fff;
   color: #1a73e8;
@@ -634,18 +633,6 @@ button:disabled {
 }
 .error:empty {
   display: none;
-}
-.cats {
-  margin: 0;
-  padding-left: 18px;
-}
-.preview {
-  background: #f1f3f4;
-  border-radius: 6px;
-  padding: 8px;
-  max-height: 240px;
-  overflow: auto;
-  white-space: pre-wrap;
 }
 
 /* --- Hierarchy tree — scannable 32px rows for side-panel width --- */
