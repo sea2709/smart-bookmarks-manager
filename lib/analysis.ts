@@ -357,13 +357,73 @@ function brokenReason(url: string): string | null {
   }
 }
 
-// Detect generic/untitled titles that hurt search and display.
-function isUntitled(title: string): boolean {
+// Title-case one URL slug segment ("array-map" -> "Array Map") for suggested titles.
+function titleizeSegment(segment: string): string {
+  return String(segment || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .map((w) =>
+      w.length <= 2 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(),
+    )
+    .join(' ');
+}
+
+// Suggest a searchable title from the URL: last path segment + site label.
+// Falls back to the site label alone for root or index/home pages.
+export function suggestedTitleFromUrl(url: string): string {
+  const raw = String(url || '').trim();
+  if (!raw) return 'Untitled bookmark';
+  try {
+    const u = new URL(raw);
+    const hostRaw = u.hostname.replace(/^www\./i, '').toLowerCase();
+    const labels = hostRaw.split('.').filter(Boolean);
+    const siteRaw = labels.length >= 2 ? labels[labels.length - 2] : labels[0] || hostRaw;
+    const site = titleizeSegment(String(siteRaw).replace(/[-_]+/g, ' ')) || 'Untitled bookmark';
+    const parts = u.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((p) => {
+        try {
+          return decodeURIComponent(p);
+        } catch {
+          return p;
+        }
+      });
+    const last = parts.length ? parts[parts.length - 1] : '';
+    const cleanLast = last.replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+    const lowerLast = cleanLast.toLowerCase();
+    if (!cleanLast || ['index', 'home', 'default', 'default.aspx'].includes(lowerLast)) return site;
+    const slug_title = titleizeSegment(cleanLast);
+    if (!slug_title || slug_title.toLowerCase() === site.toLowerCase()) return site;
+    const combined = slug_title + ' — ' + site;
+    return combined.length > 60 ? combined.slice(0, 57) + '…' : combined;
+  } catch {
+    const host = hostOf(raw);
+    return host !== '(no host)'
+      ? titleizeSegment(host) || 'Untitled bookmark'
+      : 'Untitled bookmark';
+  }
+}
+
+// Classify why a title is untitled; null means the title is fine.
+export function untitledReasonFor(title: string, url: string): UntitledReason | null {
   const t = String(title || '').trim();
-  if (!t) return true;
-  if (GENERIC_TITLES.has(t.toLowerCase())) return true;
-  if (/^(untitled|bookmark|new tab)(\s*\(?\d*\)?)?$/i.test(t)) return true;
-  return false;
+  if (!t) return 'empty';
+  const u = String(url || '').trim();
+  if (u && t === u) return 'url-as-title';
+  if (/^https?:\/\/\S+/i.test(t) || /^www\.\S+/i.test(t)) return 'url-as-title';
+  if (GENERIC_TITLES.has(t.toLowerCase())) return 'generic';
+  if (/^(untitled|bookmark|new tab)(\s*\(?\d*\)?)?$/i.test(t)) return 'generic';
+  if (/^\(untitled\)$/i.test(t)) return 'generic';
+  return null;
+}
+
+// Detect generic/untitled titles that hurt search and display.
+function isUntitled(title: string, url?: string): boolean {
+  return untitledReasonFor(title, url || '') !== null;
 }
 
 // Hostname for domain stats; falls back to raw prefix for weird URLs.
@@ -467,8 +527,8 @@ export function analyzeTree(
     if (last && now - last < STALE_MS) return false;
     return true;
   });
-  // Untitled / generic.
-  const untitled = bookmarks.filter((b) => isUntitled(b.title));
+  // Untitled / generic: empty, placeholder, or URL-as-title.
+  const untitled = bookmarks.filter((b) => isUntitled(b.title, b.url));
   // Broken / suspicious URLs.
   const broken = bookmarks
     .map((b) => ({ b, reason: brokenReason(b.url || '') }))
@@ -700,22 +760,43 @@ export function analyzeTree(
         .map((b) => ({ op: 'delete_bookmark' as const, bookmarkId: b.id })),
     });
   }
-  // Untitled
+  // Needs a title: group by reason and carry editable suggestions from the URL.
   if (untitled.length) {
-    findings.push({
-      id: 'untitled',
-      kind: 'untitled',
-      title: 'Untitled / generic',
-      description: untitled.length + ' with empty or generic titles — search fails.',
-      severity: 'medium',
-      count: untitled.length,
-      items: untitled.slice(0, 50).map((b) => ({
+    // Oldest first so the longest-untitled junk surfaces first.
+    const sortedUntitled = [...untitled].sort((a, b) => (a.dateAdded || 0) - (b.dateAdded || 0));
+    const items: AuditItem[] = sortedUntitled.slice(0, 50).map((b) => {
+      const reason = untitledReasonFor(b.title, b.url || '') || 'generic';
+      return {
         id: b.id,
         title: b.title || '(no title)',
         url: b.url,
         path: b.folderPath,
-      })),
-      sampleOps: [],
+        dateAdded: b.dateAdded,
+        bucket: b.bucket,
+        untitledReason: reason,
+        suggestedTitle: suggestedTitleFromUrl(b.url || ''),
+      };
+    });
+    const ops: ChatOp[] = items
+      .filter((it) => it.suggestedTitle && it.suggestedTitle.trim().length > 0)
+      .map((it) => ({
+        op: 'rename_bookmark' as const,
+        bookmarkId: it.id,
+        newTitle: it.suggestedTitle as string,
+      }));
+    findings.push({
+      id: 'untitled',
+      kind: 'untitled',
+      title: 'Needs a title',
+      description:
+        untitled.length +
+        ' bookmark' +
+        (untitled.length === 1 ? '' : 's') +
+        ' have no useful title — hard to search. Review the suggested names, edit any field, then apply.',
+      severity: 'medium',
+      count: untitled.length,
+      items,
+      sampleOps: ops,
     });
   }
   // Broken — grouped by tier for safe triage (unsafe > device-only > truly broken).

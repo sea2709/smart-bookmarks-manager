@@ -192,6 +192,8 @@ type AuditFindingKind =
   | 'deep'
   | 'domains';
 type BrokenTier = 'unsafe' | 'device-only' | 'broken';
+/* Why a bookmark is flagged untitled: no title, placeholder text, or URL as title. */
+type UntitledReason = 'empty' | 'generic' | 'url-as-title';
 interface AuditItem {
   id: string;
   title: string;
@@ -206,6 +208,10 @@ interface AuditItem {
   removedParams?: string[];
   /* Sync bucket the item lives in; duplicate findings set this. */
   bucket?: 'account' | 'device';
+  /* Untitled only: why it was flagged so UI can group and badge it. */
+  untitledReason?: UntitledReason;
+  /* Untitled only: editable suggestion derived from the URL. */
+  suggestedTitle?: string;
 }
 /* One copy in an audit duplicate group; UI uses this to show keep/delete. */
 interface DuplicateAuditCopy {

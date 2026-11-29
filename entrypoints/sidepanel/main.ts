@@ -7,7 +7,9 @@ import {
   buildDuplicateInfo,
   cleanUrlWithNoTracking,
   filterTreeByBucket,
+  suggestedTitleFromUrl,
   trackingParamsInUrl,
+  untitledReasonFor,
 } from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
 import { $, send } from '../../lib/panel';
@@ -100,6 +102,27 @@ let staleExpanded = false;
 let staleDeleteArmTimer: number | null = null;
 // Tracking preview state — collapsed shows 8, expanded shows all visible (60 max).
 let trackingExpanded = false;
+// Untitled reason groups: empty vs placeholder vs URL-as-title. Bucket scope is fixed in Analyze header.
+const UNTITLED_REASON_ORDER: UntitledReason[] = ['empty', 'generic', 'url-as-title'];
+const UNTITLED_REASON_META: Record<UntitledReason, { label: string; icon: string; help: string }> =
+  {
+    empty: { label: 'Empty', icon: '⭕', help: 'No title at all — rename or delete.' },
+    generic: {
+      label: 'Generic',
+      icon: '🏷️',
+      help: 'Placeholder like Bookmark — rename to something searchable.',
+    },
+    'url-as-title': {
+      label: 'URL as title',
+      icon: '🔗',
+      help: 'Title is the URL — rename to something searchable.',
+    },
+  };
+
+// Untitled preview state — collapsed shows 8, expanded shows all visible (50 max).
+let untitledExpanded = false;
+// User-edited suggested titles keyed by bookmark id; survives collapse like duplicate keepers.
+const untitledSuggestedEdits = new Map<string, string>();
 // Duplicate group state — keeper choice per normalized URL + bucket; persists across re-renders.
 const dupKeeperByGroup = new Map<string, string>();
 // Pending duplicate delete awaiting confirm dialog; cleared on apply/cancel.
@@ -2572,19 +2595,21 @@ function bulkActionLabelFor(f: AuditFinding, n: number): string {
   const verb =
     f.kind === 'tracking'
       ? 'Clean URLs'
-      : f.kind === 'duplicate_folders'
-        ? f.count > 1
-          ? 'Merge duplicates'
-          : 'Merge folder'
-        : f.kind === 'duplicates'
-          ? 'Delete duplicates'
-          : f.kind === 'empty_folders'
-            ? 'Delete selected folders'
-            : f.kind === 'broken'
-              ? 'Delete broken'
-              : f.kind === 'stale'
-                ? 'Delete stale'
-                : 'Apply cleanup';
+      : f.kind === 'untitled'
+        ? 'Apply suggested titles'
+        : f.kind === 'duplicate_folders'
+          ? f.count > 1
+            ? 'Merge duplicates'
+            : 'Merge folder'
+          : f.kind === 'duplicates'
+            ? 'Delete duplicates'
+            : f.kind === 'empty_folders'
+              ? 'Delete selected folders'
+              : f.kind === 'broken'
+                ? 'Delete broken'
+                : f.kind === 'stale'
+                  ? 'Delete stale'
+                  : 'Apply cleanup';
   return verb + ' (' + n + ')';
 }
 
@@ -4238,6 +4263,407 @@ function appendTrackingControls(body: HTMLElement, finding: AuditFinding): void 
   renderList();
 }
 
+// Resolve the untitled reason for an item, deriving it for legacy audits without the field.
+function untitledReasonForItem(it: AuditItem): UntitledReason {
+  if (it.untitledReason) return it.untitledReason;
+  const derived = untitledReasonFor(it.title || '', it.url || '');
+  return derived || 'generic';
+}
+
+// Resolve the editable suggestion for an item: user edit wins, then audit suggestion, then URL-derived.
+function suggestedTitleForItem(it: AuditItem): string {
+  const edited = untitledSuggestedEdits.get(it.id);
+  if (edited !== undefined) return edited;
+  if (it.suggestedTitle) return it.suggestedTitle;
+  return suggestedTitleFromUrl(it.url || '');
+}
+
+// Primary label for an untitled row: hostname + path so (no title) never becomes the heading.
+function untitledDisplayPrimary(it: AuditItem): string {
+  const raw = String(it.url || '').trim();
+  if (!raw) return it.title || '(no URL)';
+  try {
+    const u = new URL(raw);
+    const host = u.hostname || '(no host)';
+    const path = (u.pathname || '').replace(/^\/+/, '');
+    return path ? host + '/' + path : host;
+  } catch {
+    const pre =
+      raw
+        .replace(/^https?:\/\//, '')
+        .split('/')[0]
+        .toLowerCase() || '(no host)';
+    return pre;
+  }
+}
+
+// Group untitled items by reason in fixed order so badges and headers stay stable.
+function groupUntitledItems(items: AuditItem[]): Map<UntitledReason, AuditItem[]> {
+  const map = new Map<UntitledReason, AuditItem[]>();
+  UNTITLED_REASON_ORDER.forEach((r) => map.set(r, []));
+  (items || []).forEach((it) => {
+    const r = untitledReasonForItem(it);
+    (map.get(r) as AuditItem[]).push(it);
+  });
+  return map;
+}
+
+// Locate an untitled bookmark in Browse — same scanner as broken/stale/tracking.
+function locateUntitledBookmark(id: string): void {
+  locateFolderInBrowse(id);
+}
+
+// Append Needs-a-title review: grouped checkboxes, editable suggested titles, bulk rename or delete.
+function appendUntitledControls(body: HTMLElement, finding: AuditFinding): void {
+  pruneGenericExcluded(finding);
+  const kind = finding.kind;
+  const excluded = excludedFor(kind);
+  // Prune edits for ids no longer in this audit so stale titles never leak across buckets.
+  const validIds = new Set((finding.items || []).map((it) => it.id));
+  Array.from(untitledSuggestedEdits.keys()).forEach((id) => {
+    if (!validIds.has(id)) untitledSuggestedEdits.delete(id);
+  });
+  const hint = document.createElement('div');
+  hint.className = 'empty-hint muted untitled-hint';
+  hint.textContent =
+    'We suggest a name from the URL — edit the field, then apply. Untick to skip. Rename is safe; delete removes the bookmark. Undo via toast.';
+  body.appendChild(hint);
+  const totalVisible = (finding.items || []).length;
+  // Truncation notice so the count badge never misleads when analysis capped at 50.
+  if (totalVisible < finding.count) {
+    const note = document.createElement('div');
+    note.className = 'muted untitled-note';
+    note.textContent =
+      'Showing ' +
+      totalVisible +
+      ' oldest of ' +
+      finding.count +
+      ' — apply to the visible set, then re-run analysis to pick up the rest.';
+    body.appendChild(note);
+  }
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls untitled-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Include all visible untitled bookmarks';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all visible untitled bookmarks';
+  const toggleList = document.createElement('button');
+  toggleList.type = 'button';
+  toggleList.className = 'toolbar-btn untitled-toggle-list';
+  const renameBtn = document.createElement('button');
+  renameBtn.type = 'button';
+  renameBtn.className = 'toolbar-btn btn-primary untitled-rename-btn';
+  renameBtn.title = 'Apply the suggested (or edited) titles for checked bookmarks — Undo via toast';
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'toolbar-btn btn-danger untitled-delete-btn';
+  deleteBtn.title = 'Delete checked bookmarks instead of renaming — Undo via toast';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(toggleList);
+  controls.appendChild(renameBtn);
+  controls.appendChild(deleteBtn);
+  body.appendChild(controls);
+  const groupsWrap = document.createElement('div');
+  groupsWrap.className = 'untitled-groups';
+  body.appendChild(groupsWrap);
+  // Per-group buttons {list, renameBtn, deleteBtn} so group counts stay in sync without re-render.
+  const groupBtns: { list: AuditItem[]; rename: HTMLButtonElement; del: HTMLButtonElement }[] = [];
+
+  // Count of selected items that can be renamed (checked + non-empty suggestion).
+  function renamable(list: AuditItem[]): AuditItem[] {
+    return list.filter((it) => !excluded.has(it.id) && suggestedTitleForItem(it).trim().length > 0);
+  }
+
+  // Sync global + per-group counts and button labels to the current selection and edits.
+  function syncCounts(): void {
+    const selected = (finding.items || []).filter((it) => !excluded.has(it.id));
+    const renameable = renamable(finding.items || []);
+    countEl.textContent = selected.length + ' of ' + finding.count + ' selected';
+    renameBtn.textContent = 'Apply suggested titles (' + renameable.length + ')';
+    renameBtn.disabled = renameable.length === 0;
+    renameBtn.setAttribute(
+      'aria-label',
+      'Apply suggested titles to ' + renameable.length + ' bookmarks',
+    );
+    deleteBtn.textContent = 'Delete selected (' + selected.length + ')';
+    deleteBtn.disabled = selected.length === 0;
+    deleteBtn.setAttribute(
+      'aria-label',
+      'Delete ' + selected.length + ' selected untitled bookmarks',
+    );
+    groupBtns.forEach(({ list, rename, del }) => {
+      const sel = list.filter((it) => !excluded.has(it.id));
+      const ren = renamable(list);
+      rename.textContent = 'Rename (' + ren.length + ')';
+      rename.disabled = ren.length === 0;
+      rename.setAttribute('aria-label', 'Rename ' + ren.length + ' selected in this group');
+      del.textContent = 'Delete (' + sel.length + ')';
+      del.disabled = sel.length === 0;
+      del.setAttribute('aria-label', 'Delete ' + sel.length + ' selected in this group');
+    });
+  }
+
+  // Apply rename for the given items using current (possibly edited) titles.
+  function doRename(list: AuditItem[], trigger: HTMLButtonElement | null): void {
+    const targets = renamable(list);
+    if (!targets.length) return;
+    applyFindingDirect(
+      finding,
+      {
+        answer: 'Apply suggested titles to ' + targets.length + ' untitled bookmark(s).',
+        actions: targets.map(
+          (it) =>
+            ({
+              op: 'rename_bookmark',
+              bookmarkId: it.id,
+              newTitle: suggestedTitleForItem(it).trim(),
+            }) as ChatOp,
+        ),
+        note: 'Local — per-section rename',
+        source: 'fallback',
+      },
+      trigger,
+    );
+  }
+
+  // Apply delete for the given items.
+  function doDelete(list: AuditItem[], trigger: HTMLButtonElement | null): void {
+    const targets = list.filter((it) => !excluded.has(it.id));
+    if (!targets.length) return;
+    applyFindingDirect(
+      finding,
+      {
+        answer: 'Delete ' + targets.length + ' untitled bookmark(s).',
+        actions: targets.map((it) => ({ op: 'delete_bookmark' as const, bookmarkId: it.id })),
+        note: 'Local — per-section delete',
+        source: 'fallback',
+      },
+      trigger,
+    );
+  }
+
+  // Render reason groups with collapsible preview (8 collapsed, all when expanded).
+  function renderGrouped(): void {
+    groupsWrap.innerHTML = '';
+    groupBtns.length = 0;
+    const all = finding.items || [];
+    const limit = untitledExpanded ? all.length : Math.min(8, all.length);
+    const slice = all.slice(0, limit);
+    toggleList.textContent = untitledExpanded ? 'Show less' : 'Show all ' + all.length;
+    toggleList.title = untitledExpanded ? 'Collapse list' : 'Expand to show all ' + all.length;
+    if (all.length === 0) {
+      const none = document.createElement('div');
+      none.className = 'muted empty-none';
+      none.textContent = 'No untitled bookmarks — every title is searchable.';
+      groupsWrap.appendChild(none);
+      syncCounts();
+      return;
+    }
+    const grouped = groupUntitledItems(slice);
+    UNTITLED_REASON_ORDER.forEach((reason) => {
+      const list = grouped.get(reason) || [];
+      if (!list.length) return;
+      const meta = UNTITLED_REASON_META[reason];
+      const group = document.createElement('section');
+      group.className = 'untitled-group';
+      group.dataset.reason = reason;
+      const header = document.createElement('div');
+      header.className = 'untitled-group-header';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'untitled-group-title';
+      const icon = document.createElement('span');
+      icon.className = 'untitled-group-icon';
+      icon.textContent = meta.icon;
+      icon.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'untitled-group-label';
+      label.textContent = meta.label;
+      const badge = document.createElement('span');
+      badge.className = 'untitled-group-badge untitled-group-badge--' + reason;
+      badge.textContent = String(list.length);
+      const help = document.createElement('span');
+      help.className = 'untitled-group-help muted';
+      help.textContent = meta.help;
+      titleWrap.appendChild(icon);
+      titleWrap.appendChild(label);
+      titleWrap.appendChild(badge);
+      titleWrap.appendChild(help);
+      const actions = document.createElement('div');
+      actions.className = 'untitled-group-actions';
+      const groupRename = document.createElement('button');
+      groupRename.type = 'button';
+      groupRename.className = 'mini-btn primary';
+      groupRename.title = 'Rename checked bookmarks in ' + meta.label + ' now';
+      groupRename.addEventListener('click', (e) => {
+        e.stopPropagation();
+        doRename(list, groupRename);
+      });
+      const groupDelete = document.createElement('button');
+      groupDelete.type = 'button';
+      groupDelete.className = 'mini-btn danger';
+      groupDelete.title = 'Delete checked bookmarks in ' + meta.label + ' now';
+      groupDelete.addEventListener('click', (e) => {
+        e.stopPropagation();
+        doDelete(list, groupDelete);
+      });
+      actions.appendChild(groupRename);
+      actions.appendChild(groupDelete);
+      header.appendChild(titleWrap);
+      header.appendChild(actions);
+      group.appendChild(header);
+      const listWrap = document.createElement('div');
+      listWrap.className = 'untitled-group-list';
+      list.forEach((it) => {
+        const isEx = excluded.has(it.id);
+        const row = document.createElement('div');
+        row.className = 'untitled-row' + (isEx ? ' is-excluded' : '') + ' untitled-row--' + reason;
+        row.dataset.id = it.id;
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'empty-check untitled-check';
+        chk.checked = !isEx;
+        chk.setAttribute(
+          'aria-label',
+          'Include ' + untitledDisplayPrimary(it) + ' in Needs-a-title cleanup',
+        );
+        chk.title = 'Untick to leave this bookmark unchanged';
+        chk.addEventListener('change', () => {
+          if (chk.checked) excluded.delete(it.id);
+          else excluded.add(it.id);
+          row.classList.toggle('is-excluded', !chk.checked);
+          syncCounts();
+        });
+        const main = document.createElement('div');
+        main.className = 'untitled-main';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'untitled-title-row';
+        const primary = document.createElement('span');
+        primary.className = 'untitled-primary';
+        primary.textContent = untitledDisplayPrimary(it);
+        primary.title = it.url || '';
+        const chip = document.createElement('span');
+        chip.className = 'untitled-reason-chip untitled-reason-chip--' + reason;
+        chip.textContent = meta.label;
+        chip.title = meta.help;
+        titleRow.appendChild(primary);
+        titleRow.appendChild(chip);
+        main.appendChild(titleRow);
+        // Current title as a subline so the fix never hides what exists today.
+        const current = document.createElement('div');
+        current.className = 'muted untitled-current';
+        current.textContent = 'Current: ' + (it.title || '(no title)');
+        current.title = it.title || '(no title)';
+        main.appendChild(current);
+        const urlLine = document.createElement('div');
+        urlLine.className = 'muted untitled-url';
+        urlLine.textContent = it.url || '(no URL)';
+        urlLine.title = it.url || '';
+        main.appendChild(urlLine);
+        const pathLine = document.createElement('div');
+        pathLine.className = 'muted untitled-path';
+        const folderPath = it.path || '(root)';
+        const bucket = getBucketForFolderId(it.id);
+        const added = formatFullDate(it.dateAdded);
+        pathLine.textContent =
+          (bucket ? folderPath + ' · ' + bucket : folderPath) + (added ? ' · Added ' + added : '');
+        pathLine.title = folderPath;
+        main.appendChild(pathLine);
+        // Editable suggestion — user edit is kept in untitledSuggestedEdits across re-renders.
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'untitled-input';
+        input.value = suggestedTitleForItem(it);
+        input.maxLength = 120;
+        input.setAttribute('aria-label', 'Suggested title for ' + untitledDisplayPrimary(it));
+        input.title = 'Edit the suggested title before applying';
+        input.addEventListener('input', () => {
+          untitledSuggestedEdits.set(it.id, input.value);
+          syncCounts();
+        });
+        input.addEventListener('keydown', (ev) => {
+          ev.stopPropagation();
+        });
+        main.appendChild(input);
+        const acts = document.createElement('div');
+        acts.className = 'untitled-actions';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'mini-btn';
+        openBtn.textContent = 'Open';
+        openBtn.title = 'Open bookmark URL';
+        openBtn.disabled = !it.url;
+        openBtn.setAttribute('aria-label', 'Open ' + untitledDisplayPrimary(it));
+        openBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (it.url) window.open(it.url, '_blank', 'noopener');
+        });
+        const locateBtn = document.createElement('button');
+        locateBtn.type = 'button';
+        locateBtn.className = 'mini-btn';
+        locateBtn.textContent = 'Locate';
+        locateBtn.title = 'Show this bookmark in Browse';
+        locateBtn.setAttribute('aria-label', 'Locate ' + untitledDisplayPrimary(it) + ' in Browse');
+        locateBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          locateUntitledBookmark(it.id);
+        });
+        acts.appendChild(openBtn);
+        acts.appendChild(locateBtn);
+        row.appendChild(chk);
+        row.appendChild(main);
+        row.appendChild(acts);
+        row.addEventListener('click', (ev) => {
+          if ((ev.target as HTMLElement).closest('button, input, select, a')) return;
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change'));
+        });
+        listWrap.appendChild(row);
+      });
+      group.appendChild(listWrap);
+      groupsWrap.appendChild(group);
+      groupBtns.push({ list, rename: groupRename, del: groupDelete });
+    });
+    if (!untitledExpanded && all.length > limit) {
+      const more = document.createElement('div');
+      more.className = 'untitled-more muted';
+      more.textContent = '+ ' + (all.length - limit) + ' more hidden — use "Show all" above';
+      groupsWrap.appendChild(more);
+    }
+    syncCounts();
+  }
+
+  selectAll.addEventListener('click', () => {
+    excluded.clear();
+    renderGrouped();
+  });
+  clearAll.addEventListener('click', () => {
+    (finding.items || []).forEach((it) => excluded.add(it.id));
+    renderGrouped();
+  });
+  toggleList.addEventListener('click', () => {
+    untitledExpanded = !untitledExpanded;
+    renderGrouped();
+  });
+  renameBtn.addEventListener('click', () => {
+    doRename(finding.items || [], renameBtn);
+  });
+  deleteBtn.addEventListener('click', () => {
+    doDelete(finding.items || [], deleteBtn);
+  });
+  renderGrouped();
+}
+
 // Render an empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
@@ -4381,7 +4807,8 @@ function renderFindings(audit: BookmarkAudit): void {
     return sev[b.severity] - sev[a.severity] || b.count - a.count;
   });
   sorted.forEach((f) => {
-    const isManualOnly = !f.sampleOps || f.sampleOps.length === 0;
+    // Needs-a-title is interactive even on legacy audits with empty sampleOps.
+    const isManualOnly = (!f.sampleOps || f.sampleOps.length === 0) && f.kind !== 'untitled';
     const card = document.createElement('article');
     card.className = 'finding' + (auditCollapsed.has(f.kind) ? ' is-collapsed' : '');
     card.dataset.kind = f.kind;
@@ -4431,7 +4858,7 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Duplicates get grouped keep/delete; empty/broken/stale/tracking keep rich lists; others get per-item checkboxes.
+    // Duplicates get grouped keep/delete; empty/broken/stale/tracking/untitled keep rich lists; others get per-item checkboxes.
     if (f.kind === 'duplicates') {
       appendDuplicateControls(body, f);
     } else if (f.kind === 'empty_folders') {
@@ -4442,6 +4869,8 @@ function renderFindings(audit: BookmarkAudit): void {
       appendStaleControls(body, f);
     } else if (f.kind === 'tracking') {
       appendTrackingControls(body, f);
+    } else if (f.kind === 'untitled') {
+      appendUntitledControls(body, f);
     } else {
       appendGenericFindingControls(body, f);
     }
