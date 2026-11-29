@@ -1646,13 +1646,14 @@ dialog::backdrop {
   background: #e8f0fe;
 }
 .empty-row.is-excluded {
-  opacity: 0.52;
+  opacity: 1;
 }
 .empty-row.is-excluded .empty-title {
   text-decoration: line-through;
+  color: #202124;
 }
 .empty-row.is-disabled {
-  opacity: 0.6;
+  opacity: 1;
 }
 .empty-check {
   flex: 0 0 auto;
@@ -1776,13 +1777,14 @@ dialog::backdrop {
   background: #eef2f7;
 }
 .finding-item-row.is-excluded {
-  opacity: 0.55;
+  opacity: 1;
 }
 .finding-item-row.is-excluded .finding-item-label {
   text-decoration: line-through;
+  color: #202124;
 }
 .finding-item-row.is-disabled {
-  opacity: 0.6;
+  opacity: 1;
   pointer-events: none;
 }
 .finding-item-label {
@@ -1807,6 +1809,311 @@ dialog::backdrop {
   background: #dadce0;
   border-color: #dadce0;
   color: #5f6368;
+}
+/* Risky / non-portable links — tiered triage: chips + grouped sections + rich rows. */
+.broken-hint {
+  line-height: 1.4;
+}
+.broken-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0;
+}
+.broken-chip {
+  background: #f8f9fb;
+  border: 1px solid #dfe3e8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #202124;
+  cursor: pointer;
+  line-height: 1;
+}
+.broken-chip:hover {
+  background: #eef2f7;
+}
+.broken-chip:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+.broken-chip.is-active {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #1a73e8;
+}
+.broken-chip--unsafe.is-active {
+  background: #fce8e6;
+  border-color: #b3261e;
+  color: #b3261e;
+}
+.broken-chip--device-only.is-active {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #1a73e8;
+}
+.broken-chip--broken.is-active {
+  background: #fef7e0;
+  border-color: #b06000;
+  color: #b06000;
+}
+.broken-controls {
+  margin-top: 4px;
+}
+.broken-groups {
+  display: grid;
+  gap: 12px;
+  margin-top: 8px;
+}
+.broken-group {
+  border: 1px solid #eef1f4;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+}
+.broken-group[data-tier='unsafe'] {
+  border-left: 4px solid #b3261e;
+}
+.broken-group[data-tier='device-only'] {
+  border-left: 4px solid #1a73e8;
+}
+.broken-group[data-tier='broken'] {
+  border-left: 4px solid #f9ab00;
+}
+.broken-group-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  background: #f8f9fb;
+  border-bottom: 1px solid #eef1f4;
+}
+.broken-group-title {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: flex-start;
+  flex: 1;
+  min-width: 0;
+}
+.broken-group-icon {
+  font-size: 14px;
+  line-height: 1;
+  margin-top: 2px;
+}
+.broken-group-label {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: #202124;
+  align-self: center;
+}
+.broken-group-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  align-self: center;
+  white-space: nowrap;
+}
+.broken-group-badge--unsafe {
+  background: #fce8e6;
+  color: #b3261e;
+}
+.broken-group-badge--device-only {
+  background: #e8f0fe;
+  color: #1a73e8;
+}
+.broken-group-badge--broken {
+  background: #fef7e0;
+  color: #b06000;
+}
+.broken-group-help {
+  grid-column: 2 / -1;
+  font-size: 11px;
+  line-height: 1.3;
+  margin-top: 2px;
+}
+.broken-group-actions {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.mini-btn {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #dadce0;
+  background: #fff;
+  color: #202124;
+  cursor: pointer;
+}
+.mini-btn:hover {
+  background: #f1f3f4;
+}
+.mini-btn:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 1px;
+}
+.mini-btn.danger {
+  background: #b3261e;
+  border-color: #b3261e;
+  color: #fff;
+}
+.mini-btn.danger:hover {
+  background: #c51a1a;
+}
+.mini-btn.danger:disabled {
+  opacity: 0.55;
+  background: #dadce0;
+  border-color: #dadce0;
+  color: #5f6368;
+  cursor: default;
+}
+.mini-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.broken-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: #fafbfc;
+  max-height: 380px;
+  overflow: auto;
+}
+.broken-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  min-height: 48px;
+}
+.broken-row:hover {
+  background: #eef2f7;
+}
+.broken-row:focus-within {
+  outline: 2px solid #1a73e8;
+  outline-offset: 1px;
+  background: #e8f0fe;
+}
+.broken-row.is-excluded {
+  opacity: 1;
+}
+.broken-row.is-excluded .broken-title {
+  text-decoration: line-through;
+  color: #202124;
+}
+.broken-row.is-disabled {
+  opacity: 1;
+  background: #fff;
+  pointer-events: auto;
+}
+.broken-row--unsafe {
+  border-left: 3px solid #fce8e6;
+}
+.broken-row--device-only {
+  border-left: 3px solid #e8f0fe;
+}
+.broken-row--broken {
+  border-left: 3px solid #fef7e0;
+}
+.broken-check {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+.broken-row-icon {
+  flex: 0 0 auto;
+  font-size: 14px;
+  line-height: 1;
+  margin-top: 3px;
+}
+.broken-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.broken-title {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.broken-reason-chip {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.broken-reason-chip--unsafe {
+  background: #fce8e6;
+  color: #b3261e;
+  border: 1px solid #f1c5c0;
+}
+.broken-reason-chip--device-only {
+  background: #e8f0fe;
+  color: #1a73e8;
+  border: 1px solid #d2e3fc;
+}
+.broken-reason-chip--broken {
+  background: #fef7e0;
+  color: #b06000;
+  border: 1px solid #f9e79f;
+}
+.broken-url {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.broken-path {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.broken-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.broken-delete-selected {
+  margin-left: auto;
+}
+@media (max-width: 380px) {
+  .broken-row {
+    flex-wrap: wrap;
+  }
+  .broken-actions {
+    width: 100%;
+    margin-left: 24px;
+    justify-content: flex-end;
+  }
+  .broken-group-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .broken-group-actions {
+    justify-content: flex-end;
+  }
 }
 /* Locate flash in Browse tree after jumping from Analyze. */
 .is-locate-highlight {

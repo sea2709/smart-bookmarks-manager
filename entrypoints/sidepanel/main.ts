@@ -62,12 +62,12 @@ let chatOffline = false;
 // Latest audit result from analyzeTree; drives health ring and findings list.
 let lastAudit: BookmarkAudit | null = null;
 // Findings user checked to include in the next local cleanup preview.
+// Broken is intentionally not pre-checked — unsafe links require explicit opt-in to avoid accidental loss.
 const auditSelectedKinds = new Set<string>([
   'duplicates',
   'empty_folders',
   'duplicate_folders',
   'tracking',
-  'broken',
 ]);
 // Previewed cleanup plan from local selections or AI; cleared after apply/discard.
 let pendingAuditPlan: BookmarkChatPlan | null = null;
@@ -88,6 +88,21 @@ const AUDIT_HISTORY_KEY = 'auditHistory';
 const emptyFolderExcluded = new Set<string>();
 let emptyFolderExpanded = false;
 const EMPTY_PREVIEW_N = 8;
+// Broken tier filter and per-tier expanded state for grouped triage.
+const BROKEN_TIER_ORDER: BrokenTier[] = ['unsafe', 'device-only', 'broken'];
+const BROKEN_TIER_META: Record<BrokenTier, { label: string; icon: string; color: string }> = {
+  unsafe: { label: 'Unsafe', icon: '⛔', color: '#b3261e' },
+  'device-only': { label: 'Device-only', icon: '🔒', color: '#1a73e8' },
+  broken: { label: 'Broken', icon: '❌', color: '#b06000' },
+};
+let brokenFilterTier: BrokenTier | 'all' = 'all';
+const brokenExpandedByTier = new Map<BrokenTier, boolean>();
+// Default: unsafe collapsed a bit more, others expanded — encourages selective review.
+brokenExpandedByTier.set('unsafe', true);
+brokenExpandedByTier.set('device-only', true);
+brokenExpandedByTier.set('broken', true);
+const brokenSeededFor = new Map<string, number>();
+
 // Generic per-item exclusions for other findings that support per-item checkboxes (duplicates, broken, tracking).
 // Empty folders reuses emptyFolderExcluded for backward compat via helper.
 const auditItemExcluded = new Map<string, Set<string>>();
@@ -1306,7 +1321,7 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'mini-btn danger del-btn';
-  del.textContent = '✕';
+  del.textContent = 'Delete';
   del.title = 'Delete bookmark';
   del.setAttribute('aria-label', 'Delete "' + (node.title || node.url || 'bookmark') + '"');
   del.addEventListener('click', (e: Event) => {
@@ -2345,12 +2360,15 @@ function findingMatches(f: AuditFinding, q: string): boolean {
   if (!q) return true;
   const lower = q.toLowerCase();
   if (f.title.toLowerCase().includes(lower)) return true;
+  if (f.description.toLowerCase().includes(lower)) return true;
   if (
     (f.items || []).some(
       (it) =>
         (it.title || '').toLowerCase().includes(lower) ||
         (it.url || '').toLowerCase().includes(lower) ||
-        (it.path || '').toLowerCase().includes(lower),
+        (it.path || '').toLowerCase().includes(lower) ||
+        (it.extra || '').toLowerCase().includes(lower) ||
+        (it.tier || '').toLowerCase().includes(lower),
     )
   )
     return true;
@@ -2460,9 +2478,34 @@ function findAncestorIds(targetId: string): string[] {
   return result;
 }
 
-// Scroll Browse to a folder and flash-highlight it after expanding ancestors.
-// Keeps Audit and Browse in sync so users can visually verify emptiness before deleting.
+// Scroll Browse to a node (folder or bookmark) and flash-highlight it after expanding ancestors.
+// Keeps Audit and Browse in sync so users can visually verify emptiness or broken links before deleting.
 function locateFolderInBrowse(id: string): void {
+  // Clear Browse filter which would prune the target from the DOM.
+  if (treeFilter) {
+    treeFilter = '';
+    const searchInput = $('treeSearch') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
+    updateSearchCount();
+  }
+  // Ensure the target bucket is visible — switch Browse filter to All if it hides the target.
+  const targetBucket = getBucketForFolderId(id);
+  if (
+    (targetBucket === 'Account' && bucketFilter === 'device') ||
+    (targetBucket === 'Device' && bucketFilter === 'account')
+  ) {
+    bucketFilter = 'all';
+    const segBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#browseSection .seg-btn'),
+    );
+    segBtns.forEach((b) => {
+      const active = b.dataset.filter === 'all';
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    const hint = $('bucketHint') as HTMLElement | null;
+    if (hint) hint.textContent = 'All — show both buckets';
+  }
   const ancestors = findAncestorIds(id);
   ancestors.forEach((aid) => expandedFolders.add(aid));
   // Open detail sections so the tree is visible then re-render.
@@ -2471,28 +2514,30 @@ function locateFolderInBrowse(id: string): void {
   const auditD = document.querySelector('#auditSection') as HTMLDetailsElement | null;
   if (auditD) auditD.open = true;
   renderBookmarkTree();
-  requestAnimationFrame(() => {
-    const el = document.querySelector(`[data-tree-id="${CSS.escape(id)}"]`) as HTMLElement | null;
-    if (!el) {
-      // Fallback: expand all to retry for deeply nested or stale audit ids.
-      expandAllFolders();
-      setTimeout(() => {
-        const retry = document.querySelector(
-          `[data-tree-id="${CSS.escape(id)}"]`,
-        ) as HTMLElement | null;
-        if (retry) {
-          retry.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          retry.classList.add('is-locate-highlight');
-          setTimeout(() => retry.classList.remove('is-locate-highlight'), 1800);
-          retry.focus({ preventScroll: true });
-        }
-      }, 150);
+  const highlight = (el: HTMLElement | null, retryCount: number): void => {
+    if (el) {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.classList.add('is-locate-highlight');
+      setTimeout(() => el.classList.remove('is-locate-highlight'), 1800);
+      el.focus({ preventScroll: true });
       return;
     }
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el.classList.add('is-locate-highlight');
-    setTimeout(() => el.classList.remove('is-locate-highlight'), 1800);
-    el.focus({ preventScroll: true });
+    if (retryCount >= 2) {
+      showToast('Not found in Browse — try clearing filter or switching bucket');
+      return;
+    }
+    // Expand all and retry — handles deeply nested or stale ids that need full expansion.
+    if (retryCount === 0) expandAllFolders();
+    setTimeout(() => {
+      const retry = document.querySelector(
+        `[data-tree-id="${CSS.escape(id)}"]`,
+      ) as HTMLElement | null;
+      highlight(retry, retryCount + 1);
+    }, 150);
+  };
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`[data-tree-id="${CSS.escape(id)}"]`) as HTMLElement | null;
+    highlight(el, 0);
   });
 }
 
@@ -2512,6 +2557,66 @@ function pruneGenericExcluded(f: AuditFinding): void {
   Array.from(set).forEach((id) => {
     if (!valid.has(id)) set.delete(id);
   });
+}
+
+// Resolve broken tier from item metadata or legacy reason string for grouping.
+function brokenTierForItem(it: AuditItem): BrokenTier {
+  if (it.tier === 'unsafe' || it.tier === 'device-only' || it.tier === 'broken') return it.tier;
+  const r = String(it.reasonCode || it.extra || '').toLowerCase();
+  if (r.includes('javascript:') || r.includes('data:')) return 'unsafe';
+  if (r.includes('chrome internal') || r.includes('file://') || r.includes('localhost'))
+    return 'device-only';
+  return 'broken';
+}
+
+// Group broken items by tier in fixed order so headers and counts stay stable.
+function groupBrokenItems(items: AuditItem[]): Map<BrokenTier, AuditItem[]> {
+  const map = new Map<BrokenTier, AuditItem[]>();
+  BROKEN_TIER_ORDER.forEach((t) => map.set(t, []));
+  (items || []).forEach((it) => {
+    const t = brokenTierForItem(it);
+    (map.get(t) as AuditItem[]).push(it);
+  });
+  return map;
+}
+
+// Locate a bookmark in the Browse tree — mirrors locateFolderInBrowse for bookmarks.
+function locateBrokenBookmark(id: string): void {
+  locateFolderInBrowse(id);
+}
+
+// Sync the broken card master checkbox to the per-row selection (always enabled, indeterminate when partial).
+// Keeps auditSelectedKinds in sync so the global preview reflects actual per-row choices.
+function syncBrokenMasterState(
+  body: HTMLElement,
+  finding: AuditFinding,
+  excluded: Set<string>,
+  countEl?: HTMLElement,
+): void {
+  const master = body
+    .closest('.finding')
+    ?.querySelector('.finding-check') as HTMLInputElement | null;
+  if (!master) return;
+  const visible = (finding.items || []).filter(
+    (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+  );
+  const avail = visible.filter((it) => !excluded.has(it.id)).length;
+  if (avail === 0) {
+    master.checked = false;
+    master.indeterminate = false;
+    auditSelectedKinds.delete(finding.kind);
+  } else if (avail === visible.length) {
+    master.checked = true;
+    master.indeterminate = false;
+    auditSelectedKinds.add(finding.kind);
+  } else {
+    master.checked = false;
+    master.indeterminate = true;
+    auditSelectedKinds.add(finding.kind);
+  }
+  if (countEl) {
+    countEl.textContent = `${avail} of ${finding.count} selected`;
+  }
 }
 
 // Human label for a per-section bulk button; delete vs clean.
@@ -3102,6 +3207,372 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
   renderList();
 }
 
+// Append grouped review controls for Risky / non-portable links (broken tier).
+// Splits flat list into Unsafe / Device-only / Broken with filter chips, per-tier bulk, and rich rows.
+function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
+  pruneGenericExcluded(finding);
+  const kind = finding.kind;
+  const excluded = excludedFor(kind);
+  // Helper paragraph — explains tiered triage and that unsafe is excluded by default.
+  const hint = document.createElement('div');
+  hint.className = 'empty-hint muted broken-hint';
+  hint.textContent =
+    "Grouped by risk. Untick to keep a link. Unsafe (javascript:/data:) starts unticked — tick only if you're sure. Device-only is safe to keep.";
+  body.appendChild(hint);
+  // Filter chips — quick way to show one tier at a time.
+  const chipsRow = document.createElement('div');
+  chipsRow.className = 'broken-chips';
+  chipsRow.setAttribute('role', 'toolbar');
+  chipsRow.setAttribute('aria-label', 'Filter broken links by risk tier');
+  const tiers = [...BROKEN_TIER_ORDER];
+  const counts = new Map<BrokenTier, number>();
+  tiers.forEach((t) => counts.set(t, 0));
+  (finding.items || []).forEach((it) => {
+    const t = brokenTierForItem(it);
+    counts.set(t, (counts.get(t) || 0) + 1);
+  });
+  const allChip = document.createElement('button');
+  allChip.type = 'button';
+  allChip.className = 'broken-chip' + (brokenFilterTier === 'all' ? ' is-active' : '');
+  allChip.textContent = `All · ${finding.count}`;
+  allChip.title = 'Show all risk levels';
+  allChip.setAttribute('aria-pressed', String(brokenFilterTier === 'all'));
+  allChip.addEventListener('click', () => {
+    brokenFilterTier = 'all';
+    renderGrouped();
+  });
+  chipsRow.appendChild(allChip);
+  tiers.forEach((t) => {
+    const c = counts.get(t) || 0;
+    if (c === 0) return;
+    const meta = BROKEN_TIER_META[t];
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'broken-chip broken-chip--' + t + (brokenFilterTier === t ? ' is-active' : '');
+    chip.textContent = `${meta.icon} ${meta.label} · ${c}`;
+    chip.title =
+      t === 'unsafe'
+        ? 'Security risk — delete unless intentional'
+        : t === 'device-only'
+          ? 'Only works on this device — keep or delete'
+          : 'Likely broken — safe to delete';
+    chip.setAttribute('aria-pressed', String(brokenFilterTier === t));
+    chip.addEventListener('click', () => {
+      brokenFilterTier = brokenFilterTier === t ? 'all' : t;
+      renderGrouped();
+    });
+    chipsRow.appendChild(chip);
+  });
+  body.appendChild(chipsRow);
+  // Global controls row — select/clear across visible tiers.
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls broken-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Include all visible risky links in cleanup';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all visible risky links from cleanup';
+  const deleteSelected = document.createElement('button');
+  deleteSelected.type = 'button';
+  deleteSelected.className = 'toolbar-btn btn-danger empty-delete-selected broken-delete-selected';
+  deleteSelected.title = 'Delete selected risky links now (no preview — Undo via toast)';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(deleteSelected);
+  body.appendChild(controls);
+  const groupsWrap = document.createElement('div');
+  groupsWrap.className = 'broken-groups';
+  body.appendChild(groupsWrap);
+  function syncCounts(): void {
+    const visible = (finding.items || []).filter(
+      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+    );
+    const avail = visible.filter((it) => !excluded.has(it.id));
+    const eff = avail.length;
+    countEl.textContent = `${eff} of ${finding.count} selected`;
+    deleteSelected.textContent = `Delete selected (${eff})`;
+    deleteSelected.disabled = eff === 0;
+    deleteSelected.setAttribute('aria-label', `Delete ${eff} selected risky links now`);
+    // Keep master indeterminate in sync with per-row selection without disabling rows.
+    syncBrokenMasterState(body, finding, excluded, countEl);
+  }
+  function renderGrouped(): void {
+    // Refresh chip active states.
+    const chips = Array.from(chipsRow.querySelectorAll('.broken-chip')) as HTMLButtonElement[];
+    chips.forEach((c) => {
+      const isAll = c.textContent?.startsWith('All');
+      if (isAll) {
+        c.classList.toggle('is-active', brokenFilterTier === 'all');
+        c.setAttribute('aria-pressed', String(brokenFilterTier === 'all'));
+      } else {
+        const t = (c.className.match(/broken-chip--(\S+)/)?.[1] || '') as BrokenTier;
+        c.classList.toggle('is-active', brokenFilterTier === t);
+        c.setAttribute('aria-pressed', String(brokenFilterTier === t));
+      }
+    });
+    groupsWrap.innerHTML = '';
+    const grouped = groupBrokenItems(finding.items || []);
+    BROKEN_TIER_ORDER.forEach((tier) => {
+      if (brokenFilterTier !== 'all' && brokenFilterTier !== tier) return;
+      const list = grouped.get(tier) || [];
+      if (!list.length) return;
+      const meta = BROKEN_TIER_META[tier];
+      const group = document.createElement('section');
+      group.className = 'broken-group';
+      group.dataset.tier = tier;
+      // Group header — icon, label, count, help, expand toggle, per-group actions.
+      const header = document.createElement('div');
+      header.className = 'broken-group-header';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'broken-group-title';
+      const icon = document.createElement('span');
+      icon.className = 'broken-group-icon';
+      icon.textContent = meta.icon;
+      icon.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'broken-group-label';
+      label.textContent = meta.label;
+      const badge = document.createElement('span');
+      badge.className = 'broken-group-badge broken-group-badge--' + tier;
+      badge.textContent = String(list.length);
+      titleWrap.appendChild(icon);
+      titleWrap.appendChild(label);
+      titleWrap.appendChild(badge);
+      const help = document.createElement('div');
+      help.className = 'broken-group-help muted';
+      help.textContent =
+        tier === 'unsafe'
+          ? 'Security risk — tick only if intentional.'
+          : tier === 'device-only'
+            ? "Works here but won't sync — keep or delete."
+            : 'Very likely broken — safe to delete.';
+      titleWrap.appendChild(help);
+      const actions = document.createElement('div');
+      actions.className = 'broken-group-actions';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'toolbar-btn mini-btn';
+      const expanded = brokenExpandedByTier.get(tier) ?? true;
+      toggle.textContent = expanded ? 'Collapse' : 'Expand';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.addEventListener('click', () => {
+        brokenExpandedByTier.set(tier, !expanded);
+        toggle.textContent = !(brokenExpandedByTier.get(tier) ?? true) ? 'Expand' : 'Collapse';
+        toggle.setAttribute('aria-expanded', String(brokenExpandedByTier.get(tier)));
+        const lst = group.querySelector('.broken-group-list') as HTMLElement | null;
+        if (lst) lst.hidden = !(brokenExpandedByTier.get(tier) ?? true);
+      });
+      const groupDelete = document.createElement('button');
+      groupDelete.type = 'button';
+      groupDelete.className = 'toolbar-btn mini-btn danger';
+      const groupAvail = list.filter((it) => !excluded.has(it.id)).length;
+      groupDelete.textContent = `Delete (${groupAvail})`;
+      groupDelete.title = `Delete selected in ${meta.label} now`;
+      groupDelete.disabled = groupAvail === 0;
+      groupDelete.setAttribute('aria-label', `Delete ${groupAvail} selected in ${meta.label}`);
+      groupDelete.addEventListener('click', () => {
+        const ids = list.filter((it) => !excluded.has(it.id)).map((it) => it.id);
+        const ops = (finding.sampleOps || []).filter(
+          (op) =>
+            op.op === 'delete_bookmark' && ids.includes((op as { bookmarkId: string }).bookmarkId),
+        );
+        if (!ops.length) return;
+        applyFindingDirect(
+          finding,
+          {
+            answer: `Delete ${ops.length} ${meta.label.toLowerCase()} link(s) from Risky / non-portable.`,
+            actions: ops,
+            note: 'Local — per-group delete',
+            source: 'fallback',
+          },
+          groupDelete,
+        );
+      });
+      actions.appendChild(toggle);
+      actions.appendChild(groupDelete);
+      header.appendChild(titleWrap);
+      header.appendChild(actions);
+      group.appendChild(header);
+      const listWrap = document.createElement('div');
+      listWrap.className = 'broken-group-list';
+      if (!expanded) listWrap.hidden = true;
+      group.appendChild(listWrap);
+      // Render rows.
+      const limit = expanded ? 100 : 60;
+      list.slice(0, limit).forEach((it) => {
+        const isEx = excluded.has(it.id);
+        const row = document.createElement('div');
+        row.className = 'broken-row' + (isEx ? ' is-excluded' : '') + ' broken-row--' + tier;
+        row.dataset.id = it.id;
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'empty-check broken-check';
+        chk.checked = !isEx;
+        chk.disabled = false;
+        chk.setAttribute('aria-label', `Include ${it.title || it.id} in cleanup`);
+        chk.title =
+          tier === 'unsafe'
+            ? 'Untick to keep — unsafe links are risky to open'
+            : 'Untick to keep this link';
+        chk.addEventListener('change', () => {
+          if (chk.checked) excluded.delete(it.id);
+          else excluded.add(it.id);
+          row.classList.toggle('is-excluded', !chk.checked);
+          refreshLocalCleanupPreview();
+          syncCounts();
+          // Update group delete count.
+          const newAvail = list.filter((x) => !excluded.has(x.id)).length;
+          groupDelete.textContent = `Delete (${newAvail})`;
+          groupDelete.disabled = newAvail === 0;
+        });
+        const rowIcon = document.createElement('span');
+        rowIcon.className = 'broken-row-icon';
+        rowIcon.textContent = tier === 'unsafe' ? '⚠️' : tier === 'device-only' ? '🔗' : '📄';
+        rowIcon.setAttribute('aria-hidden', 'true');
+        const main = document.createElement('div');
+        main.className = 'empty-main broken-main';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'empty-title-row';
+        const title = document.createElement('span');
+        title.className = 'empty-title broken-title';
+        title.textContent = it.title || it.url || '(untitled)';
+        title.title = it.title || it.url || '';
+        const reasonChip = document.createElement('span');
+        reasonChip.className = 'broken-reason-chip broken-reason-chip--' + tier;
+        reasonChip.textContent = it.extra || it.reasonCode || tier;
+        reasonChip.title = it.extra || '';
+        titleRow.appendChild(title);
+        titleRow.appendChild(reasonChip);
+        main.appendChild(titleRow);
+        const urlLine = document.createElement('div');
+        urlLine.className = 'empty-path muted broken-url';
+        urlLine.textContent = it.url || '(no URL)';
+        urlLine.title = it.url || '';
+        main.appendChild(urlLine);
+        const pathLine = document.createElement('div');
+        pathLine.className = 'empty-path muted broken-path';
+        pathLine.textContent = it.path || '(root)';
+        pathLine.title = it.path || '';
+        main.appendChild(pathLine);
+        const acts = document.createElement('div');
+        acts.className = 'broken-actions';
+        const locateBtn = document.createElement('button');
+        locateBtn.type = 'button';
+        locateBtn.className = 'mini-btn';
+        locateBtn.textContent = 'Locate';
+        locateBtn.title = 'Show in Browse bookmarks';
+        locateBtn.setAttribute('aria-label', `Locate ${it.title || 'bookmark'} in Browse`);
+        locateBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          locateBrokenBookmark(it.id);
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'mini-btn danger';
+        delBtn.textContent = 'Delete';
+        delBtn.title = 'Delete this bookmark now (Undo via toast)';
+        delBtn.setAttribute('aria-label', `Delete ${it.title || it.id}`);
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const node = findNode(lastTree, it.id);
+          if (node) {
+            openDeleteDialog(node, true);
+          } else {
+            deleteBookmark(it.id)
+              .then(() => {
+                refreshTree();
+                if (hasAuditedOnce) handleRunAudit();
+              })
+              .catch((err: Error) => {
+                const el = $('auditError') as HTMLElement | null;
+                if (el) el.textContent = err.message;
+              });
+          }
+        });
+        acts.appendChild(locateBtn);
+        acts.appendChild(delBtn);
+        row.appendChild(chk);
+        row.appendChild(rowIcon);
+        row.appendChild(main);
+        row.appendChild(acts);
+        row.addEventListener('click', (ev) => {
+          if ((ev.target as HTMLElement).closest('button, input, a')) return;
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change'));
+        });
+        listWrap.appendChild(row);
+      });
+      groupsWrap.appendChild(group);
+    });
+    syncCounts();
+  }
+  function syncAll(): void {
+    renderGrouped();
+    refreshLocalCleanupPreview();
+  }
+  selectAll.addEventListener('click', () => {
+    const visible = (finding.items || []).filter(
+      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+    );
+    visible.forEach((it) => excluded.delete(it.id));
+    const master = body
+      .closest('.finding')
+      ?.querySelector('.finding-check') as HTMLInputElement | null;
+    if (master && !master.checked) master.checked = true;
+    syncAll();
+  });
+  clearAll.addEventListener('click', () => {
+    const visible = (finding.items || []).filter(
+      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+    );
+    visible.forEach((it) => excluded.add(it.id));
+    syncAll();
+  });
+  deleteSelected.addEventListener('click', () => {
+    const visible = (finding.items || []).filter(
+      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+    );
+    const ids = new Set(visible.filter((it) => !excluded.has(it.id)).map((it) => it.id));
+    const ops = (finding.sampleOps || []).filter(
+      (op: ChatOp) =>
+        op.op === 'delete_bookmark' && ids.has((op as { bookmarkId: string }).bookmarkId),
+    );
+    if (!ops.length) return;
+    applyFindingDirect(
+      finding,
+      {
+        answer: `Delete ${ops.length} risky link(s) from Risky / non-portable.`,
+        actions: ops,
+        note: 'Local — per-section delete',
+        source: 'fallback',
+      },
+      deleteSelected,
+    );
+  });
+  const masterEl = body
+    .closest('.finding')
+    ?.querySelector('.finding-check') as HTMLInputElement | null;
+  if (masterEl) masterEl.addEventListener('change', syncCounts);
+  // Seed: unsafe items start unticked (excluded) so bulk delete never touches them by accident.
+  // Guarded per audit count so re-renders with same data don't re-exclude user-ticked items.
+  if (brokenSeededFor.get(kind) !== finding.count) {
+    (finding.items || []).forEach((it) => {
+      if (brokenTierForItem(it) === 'unsafe') excluded.add(it.id);
+    });
+    brokenSeededFor.set(kind, finding.count);
+  }
+  renderGrouped();
+}
+
 // Render a healthy empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
@@ -3126,6 +3597,7 @@ function statTile(value: string, label: string): string {
 function renderAudit(audit: BookmarkAudit): void {
   lastAudit = audit;
   hasAuditedOnce = true;
+  brokenSeededFor.clear();
   setAuditBusy(false);
   // Persist history for sparkline; load first if cache empty.
   try {
@@ -3369,7 +3841,65 @@ function renderFindings(audit: BookmarkAudit): void {
       if (chk.checked) auditSelectedKinds.add(f.kind);
       else auditSelectedKinds.delete(f.kind);
       // Sync per-folder checkboxes so unchecking the card disables row-level controls.
-      if (f.kind === 'empty_folders') {
+      if (f.kind === 'broken') {
+        // Broken uses derived master (per-row is source of truth) — never disable rows.
+        // Master toggles all visible tiers, and indeterminate reflects partial selection.
+        const cardEl = chk.closest('.finding') as HTMLElement | null;
+        if (cardEl) {
+          const ex = excludedFor(f.kind);
+          const visible = (f.items || []).filter(
+            (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+          );
+          if (chk.checked) {
+            visible.forEach((it) => ex.delete(it.id));
+            cardEl.querySelectorAll('.broken-row').forEach((r) => {
+              const cb = r.querySelector('.broken-check') as HTMLInputElement | null;
+              if (cb) {
+                cb.checked = true;
+                cb.disabled = false;
+              }
+              r.classList.remove('is-excluded');
+              r.classList.remove('is-disabled');
+            });
+          } else {
+            visible.forEach((it) => ex.add(it.id));
+            cardEl.querySelectorAll('.broken-row').forEach((r) => {
+              const cb = r.querySelector('.broken-check') as HTMLInputElement | null;
+              if (cb) cb.checked = false;
+              r.classList.add('is-excluded');
+            });
+          }
+          chk.indeterminate = false;
+          const countInBroken = cardEl.querySelector(
+            '.broken-controls .empty-count',
+          ) as HTMLElement | null;
+          if (countInBroken) {
+            const eff = (f.items || []).filter((x) => !ex.has(x.id)).length;
+            countInBroken.textContent = eff + ' of ' + f.count + ' selected';
+          }
+          const delBtn = cardEl.querySelector(
+            '.broken-delete-selected',
+          ) as HTMLButtonElement | null;
+          if (delBtn) {
+            const eff = (f.items || []).filter((x) => !ex.has(x.id)).length;
+            delBtn.textContent = 'Delete selected (' + eff + ')';
+            delBtn.disabled = eff === 0;
+          }
+          // Per-group delete buttons stay in sync.
+          cardEl.querySelectorAll('.broken-group').forEach((g) => {
+            const tier = (g as HTMLElement).dataset.tier as BrokenTier;
+            const list = (f.items || []).filter((it) => brokenTierForItem(it) === tier);
+            const avail = list.filter((x) => !ex.has(x.id)).length;
+            const btn = g.querySelector(
+              '.broken-group-actions .danger',
+            ) as HTMLButtonElement | null;
+            if (btn) {
+              btn.textContent = `Delete (${avail})`;
+              btn.disabled = avail === 0;
+            }
+          });
+        }
+      } else if (f.kind === 'empty_folders') {
         const cardEl = chk.closest('.finding') as HTMLElement | null;
         const rows = cardEl
           ? (cardEl.querySelectorAll('.empty-row') as NodeListOf<HTMLElement>)
@@ -3486,9 +4016,11 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Empty folders keeps its rich review list; other deletable findings get per-item checkboxes + bulk delete in place.
+    // Empty folders keeps its rich review list; broken gets grouped tiered triage; other deletable findings get per-item checkboxes + bulk delete.
     if (f.kind === 'empty_folders') {
       appendEmptyFolderControls(body, f);
+    } else if (f.kind === 'broken') {
+      appendBrokenControls(body, f);
     } else {
       appendGenericFindingControls(body, f);
     }

@@ -220,12 +220,15 @@ type AuditFindingKind =
   | 'long_titles'
   | 'deep'
   | 'domains';
+type BrokenTier = 'unsafe' | 'device-only' | 'broken';
 interface AuditItem {
   id: string;
   title: string;
   url?: string;
   path?: string;
   extra?: string;
+  tier?: BrokenTier;
+  reasonCode?: string;
 }
 interface AuditFinding {
   id: string;

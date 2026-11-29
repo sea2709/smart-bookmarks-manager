@@ -247,6 +247,27 @@ function hasTrackingParams(url: string): boolean {
   }
 }
 
+// Tier for broken-link triage: unsafe (javascript:/data:), device-only (chrome/file/localhost), or likely broken.
+type BrokenTier = 'unsafe' | 'device-only' | 'broken';
+
+// Map a brokenReason string to a triage tier for UI grouping and weighted health scoring.
+// Unsafe is security-sensitive, device-only is intentional-but-non-portable, broken is truly non-resolving.
+function brokenTierFromReason(reason: string | null | undefined): BrokenTier {
+  const r = String(reason || '').toLowerCase();
+  if (r.includes('javascript:') || r.includes('data:')) return 'unsafe';
+  if (
+    r.includes('chrome internal') ||
+    r.includes('chrome-extension') ||
+    r.includes('file://') ||
+    r.includes('localhost')
+  )
+    return 'device-only';
+  return 'broken';
+}
+
+// Map tier to ordinal for stable sorting — unsafe first, then device-only, then truly broken.
+const BROKEN_TIER_RANK: Record<BrokenTier, number> = { unsafe: 0, 'device-only': 1, broken: 2 };
+
 // Suspicious/broken URL check: bad scheme, missing host, javascript/data, or unparsable.
 function brokenReason(url: string): string | null {
   if (!url || !url.trim()) return 'missing URL';
@@ -313,6 +334,9 @@ function scoreHealth(counts: {
   orphans: number;
   duplicateFolderGroups: number;
   broken: number;
+  brokenUnsafe?: number;
+  brokenDeviceOnly?: number;
+  brokenTrulyBroken?: number;
   untitled: number;
   tracking: number;
   stale: number;
@@ -324,7 +348,12 @@ function scoreHealth(counts: {
   const dEmpty = Math.min(10, counts.emptyFolders * 1);
   const dOrphan = Math.min(10, counts.orphans * 1);
   const dDupFolder = Math.min(15, counts.duplicateFolderGroups * 3);
-  const dBroken = Math.min(15, counts.broken * 3);
+  // Broken health is weighted by tier — unsafe > truly broken > device-only — so it feels proportionate.
+  const unsafeCount = counts.brokenUnsafe ?? 0;
+  const deviceOnlyCount = counts.brokenDeviceOnly ?? 0;
+  const trueBrokenCount =
+    counts.brokenTrulyBroken ?? Math.max(0, counts.broken - unsafeCount - deviceOnlyCount);
+  const dBroken = Math.min(15, unsafeCount * 5 + trueBrokenCount * 3 + deviceOnlyCount * 1);
   const dUntitled = Math.min(15, counts.untitled * 2);
   const dTracking = Math.min(5, counts.tracking * 0.5);
   const dStale = Math.min(10, counts.stale * 0.3);
@@ -340,7 +369,16 @@ function scoreHealth(counts: {
       label: 'Duplicate folders (' + counts.duplicateFolderGroups + ')',
       deduction: dDupFolder,
     });
-  if (dBroken) breakdown.push({ label: 'Broken (' + counts.broken + ')', deduction: dBroken });
+  if (dBroken) {
+    const parts: string[] = [];
+    if (unsafeCount) parts.push(unsafeCount + ' unsafe');
+    if (trueBrokenCount) parts.push(trueBrokenCount + ' broken');
+    if (deviceOnlyCount) parts.push(deviceOnlyCount + ' device-only');
+    const label = parts.length
+      ? 'Broken (' + parts.join(', ') + ')'
+      : 'Broken (' + counts.broken + ')';
+    breakdown.push({ label, deduction: dBroken });
+  }
   if (dUntitled)
     breakdown.push({ label: 'Untitled (' + counts.untitled + ')', deduction: dUntitled });
   if (dTracking)
@@ -371,8 +409,30 @@ export function projectHealthAfterCleanup(
     if (f.kind === 'duplicates') recovered += Math.min(20, f.count * 2);
     else if (f.kind === 'empty_folders') recovered += Math.min(10, f.count * 1);
     else if (f.kind === 'duplicate_folders') recovered += Math.min(15, Math.ceil(f.count / 1) * 3);
-    else if (f.kind === 'broken') recovered += Math.min(15, f.count * 3);
-    else if (f.kind === 'tracking') recovered += Math.min(5, f.count * 0.5);
+    else if (f.kind === 'broken') {
+      // Re-apply tier weights — derive counts from items so the projection matches the new scoring.
+      let unsafe = 0;
+      let deviceOnly = 0;
+      let trueBroken = 0;
+      (f.items || []).forEach((it) => {
+        const tier = (it as { tier?: string }).tier || brokenTierFromReason(it.extra);
+        if (tier === 'unsafe') unsafe++;
+        else if (tier === 'device-only') deviceOnly++;
+        else trueBroken++;
+      });
+      // Fall back to total when items were truncated (count > items.length).
+      if (f.count !== (f.items || []).length) {
+        // Scale by proportion when truncated.
+        const scale = (f.items || []).length ? f.count / (f.items || []).length : 1;
+        unsafe = Math.round(unsafe * scale);
+        deviceOnly = Math.round(deviceOnly * scale);
+        trueBroken = Math.round(trueBroken * scale);
+        if (unsafe + deviceOnly + trueBroken !== f.count) {
+          trueBroken += f.count - (unsafe + deviceOnly + trueBroken);
+        }
+      }
+      recovered += Math.min(15, unsafe * 5 + trueBroken * 3 + deviceOnly * 1);
+    } else if (f.kind === 'tracking') recovered += Math.min(5, f.count * 0.5);
   });
   const before = audit.healthScore;
   const score = Math.max(0, Math.min(100, Math.round(before + recovered)));
@@ -479,12 +539,25 @@ export function analyzeTree(
     null as number | null,
   );
   const avgPerFolder = totalFolders ? Math.round((totalBookmarks / totalFolders) * 10) / 10 : 0;
+  // Broken tier counts for weighted health scoring and descriptive header.
+  let brokenUnsafe = 0;
+  let brokenDeviceOnly = 0;
+  let brokenTrulyBroken = 0;
+  broken.forEach(({ reason }) => {
+    const t = brokenTierFromReason(reason);
+    if (t === 'unsafe') brokenUnsafe++;
+    else if (t === 'device-only') brokenDeviceOnly++;
+    else brokenTrulyBroken++;
+  });
   const { score, grade, breakdown } = scoreHealth({
     duplicateBookmarks,
     emptyFolders: emptyFolders.length,
     orphans: orphanBookmarks.length,
     duplicateFolderGroups: duplicateFolderGroups.length,
     broken: broken.length,
+    brokenUnsafe,
+    brokenDeviceOnly,
+    brokenTrulyBroken,
     untitled: untitled.length,
     tracking: tracking.length,
     stale: stale.length,
@@ -673,21 +746,36 @@ export function analyzeTree(
       sampleOps: [],
     });
   }
-  // Broken
+  // Broken — grouped by tier for safe triage (unsafe > device-only > truly broken).
   if (broken.length) {
+    const parts: string[] = [];
+    if (brokenUnsafe) parts.push(brokenUnsafe + ' unsafe');
+    if (brokenTrulyBroken) parts.push(brokenTrulyBroken + ' broken');
+    if (brokenDeviceOnly) parts.push(brokenDeviceOnly + ' device-only');
+    const descParts = parts.length
+      ? `${broken.length} risky URLs: ${parts.join(', ')} — delete unevenly: unsafe first, then broken; device-only only if not intentional.`
+      : `${broken.length} may not resolve (bad scheme, localhost, unparsable).`;
+    // Sort items so tiers appear together (unsafe first, then device-only, then truly broken).
+    const sorted = [...broken].sort((a, b) => {
+      const ta = brokenTierFromReason(a.reason);
+      const tb = brokenTierFromReason(b.reason);
+      return BROKEN_TIER_RANK[ta] - BROKEN_TIER_RANK[tb] || a.b.title.localeCompare(b.b.title);
+    });
     findings.push({
       id: 'broken',
       kind: 'broken',
-      title: 'Broken / suspicious URLs',
-      description: broken.length + ' may not resolve (bad scheme, localhost, unparsable).',
+      title: 'Broken / risky URLs',
+      description: descParts,
       severity: 'high',
       count: broken.length,
-      items: broken.slice(0, 60).map(({ b, reason }) => ({
+      items: sorted.slice(0, 60).map(({ b, reason }) => ({
         id: b.id,
         title: b.title,
         url: b.url,
         path: b.folderPath,
         extra: reason,
+        tier: brokenTierFromReason(reason),
+        reasonCode: reason,
       })),
       sampleOps: broken
         .slice(0, 100)
