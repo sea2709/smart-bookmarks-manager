@@ -256,6 +256,8 @@ type PanelRequest =
   | { type: 'MOVE_BOOKMARK'; bookmarkId: string; newParentId: string }
   | { type: 'DELETE_BOOKMARK'; bookmarkId: string }
   | { type: 'DELETE_FOLDER'; folderId: string }
+  | { type: 'RENAME_BOOKMARK'; bookmarkId: string; title?: string; url?: string }
+  | { type: 'RENAME_FOLDER'; folderId: string; title: string }
   | { type: 'CREATE_FOLDER'; title: string; parentId: string }
   | { type: 'GET_FOLDER_OPTIONS' }
   | {

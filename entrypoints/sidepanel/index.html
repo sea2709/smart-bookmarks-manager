@@ -395,6 +395,27 @@
       <div id="movePickerList" class="move-picker-list"></div>
     </div>
 
+    <!-- Rename dialog — edit folder name or bookmark title (+URL) -->
+    <dialog id="renameDialog" aria-labelledby="renameTitle">
+      <form method="dialog" id="renameForm">
+        <h3 id="renameTitle">Rename</h3>
+        <label for="renameTitleInput">Title</label>
+        <input id="renameTitleInput" type="text" required />
+        <div id="renameUrlRow">
+          <label for="renameUrlInput">URL</label>
+          <input id="renameUrlInput" type="url" placeholder="https://…" />
+        </div>
+        <p id="renameError" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="renameCancel" class="btn-secondary">Cancel</button>
+          <button type="submit" id="renameConfirm">Rename</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Node actions menu — single shared kebab dropdown for folders & bookmarks -->
+    <div id="nodeMenu" class="node-menu" hidden role="menu" aria-label="Bookmark actions"></div>
+
     <!-- Undo toast -->
     <div id="undoToast" class="toast" hidden role="status" aria-live="polite">
       <span id="toastMessage"></span>

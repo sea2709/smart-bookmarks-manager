@@ -12,6 +12,8 @@ import {
   getFullTree,
   listCategories,
   moveBookmarkNode,
+  updateBookmarkNode,
+  updateFolderNode,
 } from './bookmarks';
 import { captureActiveTab } from './capture';
 import { runAudit } from './analyze';
@@ -199,6 +201,28 @@ export function onMessage(
       );
     if (msg.type === 'DELETE_FOLDER')
       return deleteFolderNode(msg.folderId).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'RENAME_BOOKMARK')
+      return updateBookmarkNode(msg.bookmarkId, { title: msg.title, url: msg.url }).then(
+        () => {
+          notifyPanel('TREE_CHANGED');
+          notifyPanel('PENDING_UPDATED');
+          sendResponse({ ok: true });
+        },
+        (e: Error) => {
+          sendResponse({ ok: false, error: e.message });
+        },
+      );
+    if (msg.type === 'RENAME_FOLDER')
+      return updateFolderNode(msg.folderId, msg.title || 'Untitled').then(
         () => {
           notifyPanel('TREE_CHANGED');
           notifyPanel('PENDING_UPDATED');

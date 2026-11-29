@@ -215,6 +215,16 @@ export function createBookmarkNode(
   });
 }
 
+// Rename a folder by id; chrome.bookmarks.update carries the new title.
+export function updateFolderNode(folderId: string, title: string): Promise<ChromeBookmarkNode> {
+  return new Promise<ChromeBookmarkNode>((resolve, reject) => {
+    chrome.bookmarks.update(folderId, { title }, (node) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      resolve(node as unknown as ChromeBookmarkNode);
+    });
+  });
+}
+
 // Rename a bookmark and optionally update its URL.
 export function updateBookmarkNode(
   bookmarkId: string,

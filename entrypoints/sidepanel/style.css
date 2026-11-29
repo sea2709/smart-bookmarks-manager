@@ -946,15 +946,18 @@ dialog::backdrop {
 }
 #createFolderDialog form,
 #deleteDialog form,
+#renameDialog form,
 #createFolderForm,
-#deleteForm {
+#deleteForm,
+#renameForm {
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 #createFolderDialog h3,
-#deleteDialog h3 {
+#deleteDialog h3,
+#renameDialog h3 {
   margin: 0;
   font-size: 14px;
 }
@@ -1065,6 +1068,68 @@ dialog::backdrop {
   padding: 8px;
   font-size: 12px;
   color: #5f6368;
+}
+
+/* Kebab (3-dot) node menu — one shared dropdown, fixed so tree overflow never clips it */
+.kebab-btn {
+  background: none;
+  border: 1px solid transparent;
+  color: #5f6368;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.kebab-btn:hover {
+  background: #dfe3e8;
+  color: #202124;
+}
+.kebab-btn:focus-visible {
+  outline: 2px solid #1a73e8;
+}
+.node-menu {
+  position: fixed;
+  z-index: 22;
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  padding: 4px;
+  min-width: 148px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.node-menu-item {
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: #1a1d21;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.node-menu-item:hover,
+.node-menu-item:focus-visible {
+  background: #f1f3f4;
+  outline: none;
+}
+.node-menu-item.danger {
+  color: #b3261e;
+}
+.node-menu-item.danger:hover,
+.node-menu-item.danger:focus-visible {
+  background: #fce8e6;
+}
+#renameUrlRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 /* Toast */

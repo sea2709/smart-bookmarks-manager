@@ -34,6 +34,10 @@ let toastTimer: number | null = null;
 let pendingCreateParentId: string | null = null;
 // Pending delete snapshot for custom confirm flow.
 let pendingDeleteNode: ChromeBookmarkNode | null = null;
+// Pending rename node for the rename-dialog flow.
+let pendingRenameNode: ChromeBookmarkNode | null = null;
+// Kebab trigger that opened the shared node menu, for focus return.
+let nodeMenuTrigger: HTMLButtonElement | null = null;
 // Node that triggered the move picker for focus restoration.
 let movePickerTrigger: HTMLElement | null = null;
 // --- Bookmark chat state ---
@@ -468,6 +472,37 @@ function createFolder(title: string, parentId: string): Promise<void> {
     });
 }
 
+// Rename a bookmark via background; falls back to direct when background is stale.
+function renameBookmark(id: string, patch: { title?: string; url?: string }): Promise<void> {
+  return send({ type: 'RENAME_BOOKMARK', bookmarkId: id, title: patch.title, url: patch.url })
+    .then((r: PanelResponse) => {
+      if (!r.ok) {
+        if (r.error === 'unknown message') return directUpdateBookmark(id, patch);
+        throw new Error(r.error || 'rename failed');
+      }
+    })
+    .catch((e: Error) => {
+      if (e.message && e.message.includes('unknown message'))
+        return directUpdateBookmark(id, patch);
+      throw e;
+    });
+}
+
+// Rename a folder via background; falls back to direct when background is stale.
+function renameFolder(id: string, title: string): Promise<void> {
+  return send({ type: 'RENAME_FOLDER', folderId: id, title })
+    .then((r: PanelResponse) => {
+      if (!r.ok) {
+        if (r.error === 'unknown message') return directUpdateFolder(id, title);
+        throw new Error(r.error || 'rename failed');
+      }
+    })
+    .catch((e: Error) => {
+      if (e.message && e.message.includes('unknown message')) return directUpdateFolder(id, title);
+      throw e;
+    });
+}
+
 // Recursively restore a deleted node via chrome.bookmarks.create (undo path).
 async function restoreNode(snapshot: ChromeBookmarkNode, parentId: string): Promise<void> {
   if (isFolderNode(snapshot)) {
@@ -637,6 +672,181 @@ function confirmDelete(): void {
       if (err) err.textContent = e.message;
       else $('treeError').textContent = e.message;
     });
+}
+
+/* ---------- Rename dialog + kebab node menu ---------- */
+
+// Open the rename dialog for a folder or bookmark node.
+function openRenameDialog(node: ChromeBookmarkNode): void {
+  pendingRenameNode = cloneNode(node);
+  const dlg = $('renameDialog') as HTMLDialogElement | null;
+  const titleInput = $('renameTitleInput') as HTMLInputElement | null;
+  const urlInput = $('renameUrlInput') as HTMLInputElement | null;
+  const urlRow = $('renameUrlRow') as HTMLElement | null;
+  const heading = $('renameTitle') as HTMLElement | null;
+  const err = $('renameError') as HTMLElement | null;
+  if (!dlg || !titleInput) return;
+  const isFolder = isFolderNode(node);
+  if (heading) heading.textContent = isFolder ? 'Rename folder' : 'Edit bookmark';
+  titleInput.value = node.title || '';
+  if (urlRow) urlRow.hidden = isFolder;
+  if (urlInput) urlInput.value = isFolder ? '' : node.url || '';
+  if (err) err.textContent = '';
+  try {
+    dlg.showModal();
+  } catch {
+    dlg.setAttribute('open', '');
+  }
+  setTimeout(() => {
+    titleInput.focus();
+    titleInput.select();
+  }, 0);
+}
+
+// Close the rename dialog without saving.
+function closeRenameDialog(): void {
+  const dlg = $('renameDialog') as HTMLDialogElement | null;
+  if (dlg && dlg.open) dlg.close();
+  pendingRenameNode = null;
+}
+
+// Validate and commit the rename (folder title, or bookmark title + URL).
+function confirmRename(): void {
+  const node = pendingRenameNode;
+  const titleInput = $('renameTitleInput') as HTMLInputElement | null;
+  const urlInput = $('renameUrlInput') as HTMLInputElement | null;
+  const err = $('renameError') as HTMLElement | null;
+  if (!node) return;
+  const title = titleInput ? titleInput.value.trim() : '';
+  if (!title) {
+    if (err) err.textContent = 'Enter a title.';
+    return;
+  }
+  const isFolder = isFolderNode(node);
+  if (isFolder) {
+    renameFolder(node.id, title)
+      .then(() => {
+        closeRenameDialog();
+        refreshTree();
+        refreshCategories();
+      })
+      .catch((e: Error) => {
+        if (err) err.textContent = e.message;
+        else $('treeError').textContent = e.message;
+      });
+    return;
+  }
+  const url = urlInput ? urlInput.value.trim() : '';
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        if (err) err.textContent = 'URL must start with http:// or https://.';
+        return;
+      }
+    } catch {
+      if (err) err.textContent = 'Enter a valid URL, e.g. https://example.com.';
+      return;
+    }
+  }
+  renameBookmark(node.id, url ? { title, url } : { title })
+    .then(() => {
+      closeRenameDialog();
+      refreshTree();
+      refreshCategories();
+    })
+    .catch((e: Error) => {
+      if (err) err.textContent = e.message;
+      else $('treeError').textContent = e.message;
+    });
+}
+
+// Close the shared kebab menu and restore focus to its trigger.
+function closeNodeMenu(refocus = true): void {
+  const menu = $('nodeMenu') as HTMLElement | null;
+  if (menu) menu.hidden = true;
+  if (nodeMenuTrigger) {
+    nodeMenuTrigger.setAttribute('aria-expanded', 'false');
+    if (refocus) nodeMenuTrigger.focus();
+  }
+  nodeMenuTrigger = null;
+}
+
+// Build one labelled item for the kebab dropdown.
+function makeMenuItem(label: string, danger: boolean, onPick: () => void): HTMLButtonElement {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = 'node-menu-item' + (danger ? ' danger' : '');
+  item.setAttribute('role', 'menuitem');
+  item.textContent = label;
+  item.addEventListener('click', (e: Event) => {
+    e.stopPropagation();
+    closeNodeMenu(false);
+    onPick();
+  });
+  return item;
+}
+
+// Open the shared kebab dropdown anchored to the trigger.
+// Folders offer + Folder / Rename / Delete; bookmarks offer Rename / Move / Delete.
+function openNodeMenu(trigger: HTMLButtonElement, node: ChromeBookmarkNode): void {
+  const menu = $('nodeMenu') as HTMLElement | null;
+  if (!menu) return;
+  if (!menu.hidden && nodeMenuTrigger === trigger) {
+    closeNodeMenu();
+    return;
+  }
+  closeMovePicker();
+  nodeMenuTrigger = trigger;
+  trigger.setAttribute('aria-expanded', 'true');
+  menu.innerHTML = '';
+  if (isFolderNode(node)) {
+    menu.appendChild(
+      makeMenuItem('+ Folder', false, () =>
+        openCreateFolderDialog(node.id, node.title || 'folder'),
+      ),
+    );
+    menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
+    menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, true)));
+  } else {
+    menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
+    menu.appendChild(
+      makeMenuItem('Move', false, () => openMovePicker(trigger, node.id, node.parentId)),
+    );
+    menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, false)));
+  }
+  const rect = trigger.getBoundingClientRect();
+  menu.hidden = false;
+  const menuW = menu.offsetWidth || 148;
+  const menuH = menu.offsetHeight || 120;
+  const left = Math.min(
+    Math.max(8, rect.right - menuW),
+    Math.max(8, window.innerWidth - menuW - 8),
+  );
+  const below = rect.bottom + 6;
+  const top = below + menuH > window.innerHeight - 8 ? Math.max(8, rect.top - menuH - 6) : below;
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  const first = menu.querySelector<HTMLButtonElement>('.node-menu-item');
+  if (first) first.focus();
+}
+
+// Create the single 3-dot button that opens the node menu for a row.
+function makeKebabButton(node: ChromeBookmarkNode): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'kebab-btn';
+  btn.textContent = '⋯';
+  btn.title = 'More actions…';
+  const label = node.title || (isFolderNode(node) ? 'folder' : 'bookmark');
+  btn.setAttribute('aria-label', 'Actions for "' + label + '"');
+  btn.setAttribute('aria-haspopup', 'menu');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.addEventListener('click', (e: Event) => {
+    e.stopPropagation();
+    openNodeMenu(btn, node);
+  });
+  return btn;
 }
 
 /* ---------- Move picker (replaces 64px select) ---------- */
@@ -876,6 +1086,7 @@ function findParentId(tree: ChromeBookmarkNode[], id: string): string | null {
 function renderBookmarkTree(): void {
   const container = $('bookmarkTree') as HTMLElement;
   if (!container) return;
+  closeNodeMenu(false);
   // Preserve scroll + focus so toggling a folder does not jump the view.
   const prevScroll = container.scrollTop;
   const active = document.activeElement as HTMLElement | null;
@@ -1134,36 +1345,12 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
   count.className = 'badge';
   const childCount = (node.children || []).length;
   count.textContent = childCount ? String(childCount) : '';
-  // Per-folder actions: new sub-folder and delete subtree (always visible).
-  const actions = document.createElement('span');
-  actions.className = 'node-actions';
-  const addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.className = 'mini-btn';
-  addBtn.textContent = '+ Folder';
-  addBtn.title = 'New folder in ' + (node.title || 'this folder');
-  addBtn.setAttribute('aria-label', 'New folder in ' + (node.title || 'this folder'));
-  addBtn.addEventListener('click', (e: Event) => {
-    e.stopPropagation();
-    openCreateFolderDialog(node.id, node.title || 'folder');
-  });
-  const delBtn = document.createElement('button');
-  delBtn.type = 'button';
-  delBtn.className = 'mini-btn danger';
-  delBtn.textContent = 'Delete';
-  delBtn.title = 'Delete folder and contents';
-  delBtn.setAttribute('aria-label', 'Delete folder ' + (node.title || ''));
-  delBtn.addEventListener('click', (e: Event) => {
-    e.stopPropagation();
-    openDeleteDialog(node, true);
-  });
-  actions.appendChild(addBtn);
-  actions.appendChild(delBtn);
+  // Folder actions live behind one 3-dot menu to save row width.
   header.appendChild(toggle);
   header.appendChild(icon);
   header.appendChild(title);
   if (childCount) header.appendChild(count);
-  header.appendChild(actions);
+  header.appendChild(makeKebabButton(node));
   // Drag source for folders (move folder onto another folder).
   header.addEventListener('dragstart', (e: DragEvent) => {
     dragId = node.id;
@@ -1233,7 +1420,7 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
   return wrapper;
 }
 
-// Render a bookmark row: draggable, with real favicon, hostname, Move picker, and Delete.
+// Render a bookmark row: draggable, with favicon, hostname, and a 3-dot action menu.
 function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
   const row = document.createElement('div');
   row.className = 'bookmark-row';
@@ -1289,30 +1476,7 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
     hostSpan.textContent = (node.url || '').replace(/^https?:\/\//, '').slice(0, 42);
   }
   hostSpan.title = node.url || '';
-  // Move picker trigger — persistent, not a 64px select.
-  const moveWrap = document.createElement('span');
-  moveWrap.className = 'move-wrap';
-  const moveBtn = document.createElement('button');
-  moveBtn.type = 'button';
-  moveBtn.className = 'move-btn';
-  moveBtn.textContent = '↪ Move';
-  moveBtn.title = 'Move to folder… (or drag to folder)';
-  moveBtn.setAttribute('aria-label', 'Move "' + (node.title || 'bookmark') + '" to folder');
-  moveBtn.addEventListener('click', (e: Event) => {
-    e.stopPropagation();
-    openMovePicker(moveBtn, node.id, node.parentId);
-  });
-  moveWrap.appendChild(moveBtn);
-  const del = document.createElement('button');
-  del.type = 'button';
-  del.className = 'mini-btn danger del-btn';
-  del.textContent = 'Delete';
-  del.title = 'Delete bookmark';
-  del.setAttribute('aria-label', 'Delete "' + (node.title || node.url || 'bookmark') + '"');
-  del.addEventListener('click', (e: Event) => {
-    e.stopPropagation();
-    openDeleteDialog(node, false);
-  });
+  // Bookmark actions live behind one 3-dot menu to save row width.
   // Keep row click-opening on title link only; drag handle handled by draggable row.
   row.addEventListener('click', (e: Event) => {
     // Prevent accidental navigation when clicking non-link areas.
@@ -1340,8 +1504,7 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
   row.appendChild(icon);
   row.appendChild(link);
   row.appendChild(hostSpan);
-  row.appendChild(moveWrap);
-  row.appendChild(del);
+  row.appendChild(makeKebabButton(node));
   return row;
 }
 
@@ -3923,11 +4086,7 @@ function handleTreeKeydown(e: KeyboardEvent): void {
   const target = e.target as HTMLElement;
   if (!target.closest || !target.closest('#bookmarkTree')) return;
   // Ignore keys inside buttons/inputs inside the tree.
-  if (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'SELECT' ||
-    (target.tagName === 'BUTTON' && target.classList.contains('mini-btn'))
-  ) {
+  if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'BUTTON') {
     // Still allow Esc and typing context to pass through.
     if (e.key !== 'Escape') return;
   }
@@ -4179,6 +4338,56 @@ function bind(): void {
     deleteDlg.addEventListener('close', () => {
       pendingDeleteNode = null;
     });
+  // Rename dialog: submit commits, cancel/backdrop/Esc closes.
+  const renameForm = $('renameForm') as HTMLFormElement | null;
+  const renameCancel = $('renameCancel') as HTMLButtonElement | null;
+  const renameDlg = $('renameDialog') as HTMLDialogElement | null;
+  if (renameForm)
+    renameForm.addEventListener('submit', (e: Event) => {
+      e.preventDefault();
+      confirmRename();
+    });
+  if (renameCancel) renameCancel.addEventListener('click', closeRenameDialog);
+  if (renameDlg)
+    renameDlg.addEventListener('click', (e: MouseEvent) => {
+      if (e.target === renameDlg) closeRenameDialog();
+    });
+  if (renameDlg)
+    renameDlg.addEventListener('close', () => {
+      pendingRenameNode = null;
+    });
+  // Kebab menu: arrow-key navigation inside the dropdown.
+  const nodeMenuEl = $('nodeMenu') as HTMLElement | null;
+  if (nodeMenuEl)
+    nodeMenuEl.addEventListener('keydown', (e: KeyboardEvent) => {
+      const items = Array.from(nodeMenuEl.querySelectorAll<HTMLButtonElement>('.node-menu-item'));
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown' && idx >= 0) {
+        e.preventDefault();
+        items[(idx + 1) % items.length].focus();
+      } else if (e.key === 'ArrowUp' && idx >= 0) {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (e.key === 'Home' && items.length) {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === 'End' && items.length) {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeNodeMenu();
+      }
+    });
+  // Close the kebab menu when the tree scrolls so it never detaches from its row.
+  if (treeEl)
+    treeEl.addEventListener(
+      'scroll',
+      () => {
+        closeNodeMenu(false);
+      },
+      { passive: true },
+    );
   // --- Bookmark chat bindings (rich chat: export, jump, autosize, offline) ---
   const chatForm = $('chatForm') as HTMLFormElement | null;
   const chatInput = $('chatInput') as HTMLTextAreaElement | null;
@@ -4294,18 +4503,28 @@ function bind(): void {
   const scrim = $('movePickerScrim') as HTMLElement | null;
   if (scrim) scrim.addEventListener('click', closeMovePicker);
   document.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (e.key === 'Escape') closeMovePicker();
+    if (e.key === 'Escape') {
+      const menu = $('nodeMenu') as HTMLElement | null;
+      if (menu && !menu.hidden) {
+        closeNodeMenu();
+        return;
+      }
+      closeMovePicker();
+    }
   });
   document.addEventListener(
     'click',
     (e: MouseEvent) => {
-      const picker = $('movePicker') as HTMLElement | null;
-      if (!picker || picker.hidden) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if (target.closest('#movePicker')) return;
-      if (target.closest('.move-btn')) return;
-      closeMovePicker();
+      const picker = $('movePicker') as HTMLElement | null;
+      if (picker && !picker.hidden) {
+        if (!target.closest('#movePicker') && !target.closest('.kebab-btn')) closeMovePicker();
+      }
+      const menu = $('nodeMenu') as HTMLElement | null;
+      if (menu && !menu.hidden) {
+        if (!target.closest('#nodeMenu') && !target.closest('.kebab-btn')) closeNodeMenu(false);
+      }
     },
     false,
   );
