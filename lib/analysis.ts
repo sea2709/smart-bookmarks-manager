@@ -508,13 +508,38 @@ export function analyzeTree(
   const bucketPrefix = (b?: 'account' | 'device'): string =>
     bucket === 'all' && b ? '[' + b + '] ' : '';
   // Helper to build sample ops for safe fixes.
-  // Duplicates — keep newest, delete rest within the same bucket.
+  // Duplicates — grouped by URL so UI can show keeper + every copy.
+  // Default keeper is newest; UI lets user pick a different keeper.
   if (duplicateGroups.length) {
+    // Worst-first (most copies) so review order matches cleanup value.
+    const sortedGroups = [...duplicateGroups].sort(
+      (a, b) =>
+        b.length - a.length ||
+        normalizeUrl(b[0]?.url || '').localeCompare(normalizeUrl(a[0]?.url || '')),
+    );
+    const MAX_DUP_GROUPS = 50;
+    const visibleGroups = sortedGroups.slice(0, MAX_DUP_GROUPS);
     const items: AuditItem[] = [];
     const ops: ChatOp[] = [];
-    duplicateGroups.slice(0, 30).forEach((g) => {
+    const dupGroups: DuplicateAuditGroup[] = [];
+    visibleGroups.forEach((g) => {
       const sorted = [...g].sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0));
       const keep = sorted[0];
+      const bucket = keep.bucket;
+      // Full copy list (keeper first) drives grouped keep/delete review UI.
+      dupGroups.push({
+        normalizedUrl: normalizeUrl(keep.url || ''),
+        bucket,
+        keeperId: keep.id,
+        copies: sorted.map((c) => ({
+          id: c.id,
+          title: c.title || '(untitled)',
+          url: c.url,
+          path: c.folderPath || '(root)',
+          bucket: c.bucket,
+          dateAdded: c.dateAdded,
+        })),
+      });
       sorted.slice(1).forEach((dup) => {
         items.push({
           id: dup.id,
@@ -523,14 +548,11 @@ export function analyzeTree(
           path: bucketPrefix(dup.bucket) + dup.folderPath,
           extra: 'dup of "' + (keep.title || keep.url || '') + '" — keep newest',
           bucket: dup.bucket,
+          dateAdded: dup.dateAdded,
         });
         ops.push({ op: 'delete_bookmark', bookmarkId: dup.id });
       });
     });
-    const totalExtra = duplicateBookmarks;
-    if (items.length < totalExtra) {
-      // still surface count accurately even if list truncated
-    }
     findings.push({
       id: 'duplicates',
       kind: 'duplicates',
@@ -546,8 +568,10 @@ export function analyzeTree(
         ' to remove. Keep newest copy per URL.',
       severity: 'high',
       count: duplicateBookmarks,
-      items: items.slice(0, 50),
-      sampleOps: ops.slice(0, 100),
+      items: items.slice(0, 100),
+      sampleOps: ops.slice(0, 200),
+      groupCount: duplicateGroups.length,
+      duplicateGroups: dupGroups,
     });
   }
   // Empty folders: leaf folders with no children (sorted by path above).

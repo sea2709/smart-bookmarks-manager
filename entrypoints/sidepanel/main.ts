@@ -100,6 +100,10 @@ let staleExpanded = false;
 let staleDeleteArmTimer: number | null = null;
 // Tracking preview state — collapsed shows 8, expanded shows all visible (60 max).
 let trackingExpanded = false;
+// Duplicate group state — keeper choice per normalized URL + bucket; persists across re-renders.
+const dupKeeperByGroup = new Map<string, string>();
+// Pending duplicate delete awaiting confirm dialog; cleared on apply/cancel.
+let pendingDupPlan: { finding: AuditFinding; plan: BookmarkChatPlan } | null = null;
 
 // Generic per-item exclusions for other findings that support per-item checkboxes (duplicates, broken, tracking).
 // Empty folders reuses emptyFolderExcluded for backward compat via helper.
@@ -2496,10 +2500,44 @@ function pruneEmptyExcluded(f: AuditFinding): void {
 function pruneGenericExcluded(f: AuditFinding): void {
   if (f.kind === 'empty_folders') return;
   const valid = new Set((f.items || []).map((it) => it.id));
+  // Duplicates keep every copy incl. keeper, so prune against groups too.
+  (f.duplicateGroups || []).forEach((g) => g.copies.forEach((c) => valid.add(c.id)));
   const set = excludedFor(f.kind);
   Array.from(set).forEach((id) => {
     if (!valid.has(id)) set.delete(id);
   });
+}
+
+// Stable key for one duplicate group so keeper choice survives re-renders.
+function dupGroupKey(g: DuplicateAuditGroup): string {
+  return (g.bucket || '') + ' ' + g.normalizedUrl;
+}
+
+// One confirm-list row: title + muted path/date subline for scanning.
+function appendDupConfirmRow(list: HTMLElement, c: DuplicateAuditCopy, isDelete: boolean): void {
+  const li = document.createElement('li');
+  li.className = 'dup-confirm-row' + (isDelete ? ' is-delete' : '');
+  const title = document.createElement('span');
+  title.className = 'dup-confirm-title';
+  title.textContent = c.title || '(untitled)';
+  title.title = c.title || c.id;
+  li.appendChild(title);
+  const sub = document.createElement('span');
+  sub.className = 'dup-confirm-sub muted';
+  sub.textContent =
+    (c.path || '(root)') + (formatFullDate(c.dateAdded) ? ' · ' + formatFullDate(c.dateAdded) : '');
+  sub.title = (c.path || '') + (c.url ? ' · ' + c.url : '');
+  li.appendChild(sub);
+  list.appendChild(li);
+}
+
+// Keeper id for a group, defaulting to newest (audit order) on first view.
+function keeperForGroup(g: DuplicateAuditGroup): string {
+  const key = dupGroupKey(g);
+  const saved = dupKeeperByGroup.get(key);
+  if (saved && g.copies.some((c) => c.id === saved)) return saved;
+  dupKeeperByGroup.set(key, g.keeperId);
+  return g.keeperId;
 }
 
 // Resolve broken tier from item metadata or legacy reason string for grouping.
@@ -2644,6 +2682,306 @@ function applyFindingDirect(
         .then((res) => done({ applied: res.applied, errors: res.errors }, null))
         .catch((e: Error) => done(null, e.message));
     });
+}
+
+// Open the duplicate confirm dialog; shows keepers vs deletions.
+function openDupConfirm(
+  finding: AuditFinding,
+  keepers: DuplicateAuditCopy[],
+  deletes: DuplicateAuditCopy[],
+  plan: BookmarkChatPlan,
+): void {
+  pendingDupPlan = { finding, plan };
+  const dlg = $('duplicateConfirmDialog') as HTMLDialogElement | null;
+  const summary = $('dupConfirmSummary') as HTMLElement | null;
+  if (!dlg || !summary) return;
+  summary.textContent =
+    'Keeping ' +
+    keepers.length +
+    ' per URL. Deleting ' +
+    deletes.length +
+    '. Nothing is removed until you confirm.';
+  const keepCount = $('dupConfirmKeepCount') as HTMLElement | null;
+  const delCount = $('dupConfirmDeleteCount') as HTMLElement | null;
+  if (keepCount) keepCount.textContent = String(keepers.length);
+  if (delCount) delCount.textContent = String(deletes.length);
+  const keepList = $('dupConfirmKeepList') as HTMLElement | null;
+  const delList = $('dupConfirmDeleteList') as HTMLElement | null;
+  if (keepList) {
+    keepList.innerHTML = '';
+    keepers.forEach((c) => appendDupConfirmRow(keepList, c, false));
+  }
+  if (delList) {
+    delList.innerHTML = '';
+    deletes.forEach((c) => appendDupConfirmRow(delList, c, true));
+  }
+  const err = $('dupConfirmError') as HTMLElement | null;
+  if (err) err.textContent = '';
+  const apply = $('dupConfirmApply') as HTMLButtonElement | null;
+  if (apply)
+    apply.textContent =
+      'Delete ' + deletes.length + ' duplicate' + (deletes.length === 1 ? '' : 's');
+  try {
+    dlg.showModal();
+  } catch {
+    dlg.setAttribute('open', '');
+  }
+}
+
+// Close the duplicate confirm without applying.
+function closeDupConfirm(): void {
+  const dlg = $('duplicateConfirmDialog') as HTMLDialogElement | null;
+  if (dlg && dlg.open) dlg.close();
+  pendingDupPlan = null;
+}
+
+// Apply the confirmed duplicate deletions via the shared direct-apply path.
+function confirmDupApply(): void {
+  const pending = pendingDupPlan;
+  const dlg = $('duplicateConfirmDialog') as HTMLDialogElement | null;
+  if (!pending) return;
+  if (dlg && dlg.open) dlg.close();
+  const { finding, plan } = pending;
+  pendingDupPlan = null;
+  applyFindingDirect(finding, plan, null);
+}
+
+// Append grouped duplicate review: pick one keeper per URL by radio, then Review.
+function appendDuplicateControls(body: HTMLElement, finding: AuditFinding): void {
+  // Fall back to flat checklist when audit predates grouped payload.
+  if (!finding.duplicateGroups || !finding.duplicateGroups.length) {
+    appendGenericFindingControls(body, finding);
+    return;
+  }
+  pruneGenericExcluded(finding);
+  // Extra-kept copies beyond each group's keeper (rare escape hatch).
+  const excluded = excludedFor('duplicates');
+  const groups = finding.duplicateGroups;
+  const hint = document.createElement('div');
+  hint.className = 'muted empty-hint';
+  hint.textContent =
+    'Pick which copy to keep per URL (newest is kept by default). Other copies will be deleted.';
+  body.appendChild(hint);
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = 'toolbar-btn';
+  resetBtn.textContent = 'Reset keepers';
+  resetBtn.title = 'Keep the newest copy per URL and delete all extras';
+  const reviewBtn = document.createElement('button');
+  reviewBtn.type = 'button';
+  reviewBtn.className = 'toolbar-btn btn-danger finding-bulk-btn';
+  reviewBtn.title = 'Review keepers and deletions before deleting';
+  controls.appendChild(countEl);
+  controls.appendChild(resetBtn);
+  controls.appendChild(reviewBtn);
+  body.appendChild(controls);
+  const listWrap = document.createElement('div');
+  listWrap.className = 'dup-groups';
+  body.appendChild(listWrap);
+  // Non-keeper copies not explicitly kept (default: all extras are deleted).
+  function selectedDeletes(): DuplicateAuditCopy[] {
+    const out: DuplicateAuditCopy[] = [];
+    groups.forEach((g) => {
+      const keeper = keeperForGroup(g);
+      g.copies.forEach((c) => {
+        if (c.id !== keeper && !excluded.has(c.id)) out.push(c);
+      });
+    });
+    return out;
+  }
+  // Keeper per group plus any extra copies the user chose to keep.
+  function selectedKeepers(): DuplicateAuditCopy[] {
+    const out: DuplicateAuditCopy[] = [];
+    groups.forEach((g) => {
+      const keeper = keeperForGroup(g);
+      g.copies.forEach((c) => {
+        if (c.id === keeper || excluded.has(c.id)) out.push(c);
+      });
+    });
+    return out;
+  }
+  // Sync the count + Review label with current keeper picks.
+  function syncDupBulk(): void {
+    const deletes = selectedDeletes();
+    const totalGroups = finding.groupCount || groups.length;
+    const truncated = totalGroups > groups.length;
+    const extrasKept = selectedKeepers().length - groups.length;
+    countEl.textContent =
+      'Delete ' +
+      deletes.length +
+      ' · keep ' +
+      groups.length +
+      (extrasKept > 0 ? ' + ' + extrasKept + ' extra' : '') +
+      ' · ' +
+      groups.length +
+      (truncated ? '/' + totalGroups : '') +
+      ' groups';
+    reviewBtn.textContent = 'Review (' + deletes.length + ')';
+    reviewBtn.disabled = deletes.length === 0;
+  }
+  // Render one group card with radio keeper + delete tags + meta.
+  function renderGroups(): void {
+    listWrap.innerHTML = '';
+    groups.forEach((g) => {
+      const keeper = keeperForGroup(g);
+      const card = document.createElement('section');
+      card.className = 'dup-group';
+      const head = document.createElement('div');
+      head.className = 'dup-group-head';
+      const urlEl = document.createElement('span');
+      urlEl.className = 'dup-group-url';
+      urlEl.textContent = g.normalizedUrl;
+      urlEl.title = g.normalizedUrl;
+      head.appendChild(urlEl);
+      const bucketEl = document.createElement('span');
+      bucketEl.className = 'empty-bucket';
+      bucketEl.textContent = g.bucket === 'device' ? 'Device' : 'Account';
+      head.appendChild(bucketEl);
+      const meta = document.createElement('div');
+      meta.className = 'dup-group-meta muted';
+      const newest = g.copies.reduce((m, c) => Math.max(m, c.dateAdded || 0), 0);
+      meta.textContent =
+        g.copies.length +
+        ' copies · ' +
+        (g.copies.length - 1) +
+        ' to remove · newest ' +
+        (formatFullDate(newest) || '?');
+      card.appendChild(head);
+      card.appendChild(meta);
+      const rows = document.createElement('div');
+      rows.className = 'dup-copies';
+      g.copies.forEach((c) => {
+        const isKeeper = c.id === keeper;
+        const isKeptExtra = !isKeeper && excluded.has(c.id);
+        const row = document.createElement('div');
+        row.className =
+          'dup-copy' + (isKeeper ? ' is-keeper' : isKeptExtra ? ' is-kept' : ' is-delete');
+        // Single radio per row: the winner is kept, the rest are deleted.
+        const keepRadio = document.createElement('input');
+        keepRadio.type = 'radio';
+        keepRadio.name = 'dup-keeper-' + dupGroupKey(g).replace(/[^\w-]/g, '_');
+        keepRadio.checked = isKeeper;
+        keepRadio.setAttribute('aria-label', 'Keep "' + (c.title || c.id) + '"');
+        keepRadio.title = 'Keep this copy';
+        keepRadio.addEventListener('change', () => {
+          if (!keepRadio.checked) return;
+          dupKeeperByGroup.set(dupGroupKey(g), c.id);
+          renderGroups();
+        });
+        const main = document.createElement('div');
+        main.className = 'dup-copy-main';
+        const titleRow = document.createElement('div');
+        titleRow.className = 'dup-copy-title-row';
+        const t = document.createElement('span');
+        t.className = 'dup-copy-title';
+        t.textContent = c.title || '(untitled)';
+        titleRow.appendChild(t);
+        if (isKeeper) {
+          const tag = document.createElement('span');
+          tag.className = 'dup-keep-tag';
+          tag.textContent = 'Keep';
+          titleRow.appendChild(tag);
+          if (c.id === g.keeperId) {
+            const newestTag = document.createElement('span');
+            newestTag.className = 'dup-newest-tag';
+            newestTag.textContent = 'newest';
+            titleRow.appendChild(newestTag);
+          }
+        } else if (isKeptExtra) {
+          const tag = document.createElement('span');
+          tag.className = 'dup-keep-tag dup-kept-tag';
+          tag.textContent = 'Kept';
+          titleRow.appendChild(tag);
+        } else {
+          const tag = document.createElement('span');
+          tag.className = 'dup-delete-tag';
+          tag.textContent = 'Will delete';
+          titleRow.appendChild(tag);
+        }
+        main.appendChild(titleRow);
+        const sub = document.createElement('div');
+        sub.className = 'dup-copy-sub muted';
+        sub.textContent =
+          (c.path || '(root)') +
+          (formatFullDate(c.dateAdded) ? ' · ' + formatFullDate(c.dateAdded) : '');
+        sub.title = (c.path || '') + (c.url ? ' · ' + c.url : '');
+        main.appendChild(sub);
+        const actions = document.createElement('div');
+        actions.className = 'dup-copy-actions';
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'toolbar-btn dup-open';
+        openBtn.textContent = 'Open';
+        openBtn.title = 'Open bookmark URL';
+        openBtn.disabled = !c.url;
+        openBtn.addEventListener('click', () => {
+          if (c.url) window.open(c.url, '_blank', 'noopener');
+        });
+        const locateBtn = document.createElement('button');
+        locateBtn.type = 'button';
+        locateBtn.className = 'toolbar-btn dup-locate';
+        locateBtn.textContent = 'Locate';
+        locateBtn.title = 'Show this bookmark in Browse';
+        locateBtn.addEventListener('click', () => locateFolderInBrowse(c.id));
+        actions.appendChild(openBtn);
+        actions.appendChild(locateBtn);
+        row.appendChild(keepRadio);
+        row.appendChild(main);
+        row.appendChild(actions);
+        rows.appendChild(row);
+      });
+      card.appendChild(rows);
+      // Escape hatch: keep every copy in this group instead of deleting extras.
+      const footer = document.createElement('div');
+      footer.className = 'dup-group-foot';
+      const nonKeepers = g.copies.filter((c) => c.id !== keeper);
+      const allKept = nonKeepers.length > 0 && nonKeepers.every((c) => excluded.has(c.id));
+      const keepAllBtn = document.createElement('button');
+      keepAllBtn.type = 'button';
+      keepAllBtn.className = 'toolbar-btn dup-keep-all';
+      keepAllBtn.textContent = allKept ? 'Delete extras again' : 'Keep all in group';
+      keepAllBtn.title = allKept
+        ? 'Mark non-keeper copies in this group for deletion'
+        : 'Keep every copy in this group';
+      keepAllBtn.addEventListener('click', () => {
+        g.copies.forEach((c) => {
+          if (c.id === keeper) return;
+          if (allKept) excluded.delete(c.id);
+          else excluded.add(c.id);
+        });
+        renderGroups();
+      });
+      footer.appendChild(keepAllBtn);
+      card.appendChild(footer);
+      listWrap.appendChild(card);
+    });
+    syncDupBulk();
+  }
+  resetBtn.addEventListener('click', () => {
+    // Back to defaults: newest keeper per group, all extras deleted.
+    groups.forEach((g) => dupKeeperByGroup.delete(dupGroupKey(g)));
+    excluded.clear();
+    renderGroups();
+  });
+  reviewBtn.addEventListener('click', () => {
+    const deletes = selectedDeletes();
+    if (!deletes.length) return;
+    // Clear stale errors before showing the confirm step.
+    const err = $('dupConfirmError') as HTMLElement | null;
+    if (err) err.textContent = '';
+    openDupConfirm(finding, selectedKeepers(), deletes, {
+      answer: 'Delete duplicates: ' + deletes.length + ' op(s) from ' + finding.title + '.',
+      actions: deletes.map((c) => ({ op: 'delete_bookmark' as const, bookmarkId: c.id })),
+      note: 'Local — per-section delete after review',
+      source: 'fallback',
+    });
+  });
+  renderGroups();
 }
 
 // Append per-section bulk controls for a generic deletable/cleanable finding.
@@ -4111,7 +4449,11 @@ function renderFindings(audit: BookmarkAudit): void {
     title.textContent = f.title;
     const badge = document.createElement('span');
     badge.className = 'finding-count sev-' + f.severity;
-    badge.textContent = String(f.count);
+    // Duplicates count extras; show groups too so badge matches review cards.
+    badge.textContent =
+      f.kind === 'duplicates' && f.groupCount
+        ? f.groupCount + ' groups · ' + f.count
+        : String(f.count);
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'finding-toggle';
@@ -4146,8 +4488,10 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Empty folders keeps its rich review list; broken gets grouped tiered triage; stale gets age-tiered triage with archive; tracking gets before→after diff; other deletable findings get per-item checkboxes + bulk delete.
-    if (f.kind === 'empty_folders') {
+    // Duplicates get grouped keep/delete; empty/broken/stale/tracking keep rich lists; others get per-item checkboxes.
+    if (f.kind === 'duplicates') {
+      appendDuplicateControls(body, f);
+    } else if (f.kind === 'empty_folders') {
       appendEmptyFolderControls(body, f);
     } else if (f.kind === 'broken') {
       appendBrokenControls(body, f);
@@ -4649,6 +4993,20 @@ function bind(): void {
   if (deleteDlg)
     deleteDlg.addEventListener('close', () => {
       pendingDeleteNode = null;
+    });
+  // Duplicate confirm: Back cancels, Apply deletes reviewed copies.
+  const dupCancel = $('dupConfirmCancel') as HTMLButtonElement | null;
+  const dupApply = $('dupConfirmApply') as HTMLButtonElement | null;
+  const dupDlg = $('duplicateConfirmDialog') as HTMLDialogElement | null;
+  if (dupCancel) dupCancel.addEventListener('click', closeDupConfirm);
+  if (dupApply) dupApply.addEventListener('click', confirmDupApply);
+  if (dupDlg)
+    dupDlg.addEventListener('click', (e: MouseEvent) => {
+      if (e.target === dupDlg) closeDupConfirm();
+    });
+  if (dupDlg)
+    dupDlg.addEventListener('close', () => {
+      pendingDupPlan = null;
     });
   // Rename dialog: submit commits, cancel/backdrop/Esc closes.
   const renameForm = $('renameForm') as HTMLFormElement | null;

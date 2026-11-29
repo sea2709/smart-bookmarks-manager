@@ -207,6 +207,22 @@ interface AuditItem {
   /* Sync bucket the item lives in; duplicate findings set this. */
   bucket?: 'account' | 'device';
 }
+/* One copy in an audit duplicate group; UI uses this to show keep/delete. */
+interface DuplicateAuditCopy {
+  id: string;
+  title: string;
+  url?: string;
+  path?: string;
+  bucket?: 'account' | 'device';
+  dateAdded?: number;
+}
+/* One normalized-URL duplicate group; copies newest-first, keeper first. */
+interface DuplicateAuditGroup {
+  normalizedUrl: string;
+  bucket?: 'account' | 'device';
+  keeperId: string;
+  copies: DuplicateAuditCopy[];
+}
 interface AuditFinding {
   id: string;
   kind: AuditFindingKind;
@@ -216,6 +232,10 @@ interface AuditFinding {
   count: number;
   items: AuditItem[];
   sampleOps: ChatOp[];
+  /* Duplicates only: total URL groups (count stores extra copies). */
+  groupCount?: number;
+  /* Duplicates only: full groups incl. keeper for grouped review UI. */
+  duplicateGroups?: DuplicateAuditGroup[];
 }
 interface DomainStat {
   domain: string;

@@ -955,17 +955,30 @@ dialog::backdrop {
   flex-direction: column;
   gap: 8px;
 }
+#duplicateConfirmForm {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 #createFolderDialog h3,
 #deleteDialog h3,
-#renameDialog h3 {
+#renameDialog h3,
+#duplicateConfirmDialog h3 {
   margin: 0;
   font-size: 14px;
+}
+#dupConfirmSummary {
+  margin: 0;
 }
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
+}
+#duplicateConfirmDialog .dialog-actions {
+  margin-top: 12px;
 }
 .btn-secondary {
   background: #fff;
@@ -1616,6 +1629,186 @@ dialog::backdrop {
 }
 .empty-row .empty-check:disabled {
   cursor: not-allowed;
+}
+/* Duplicate URLs — grouped by URL: keeper radio + delete checkboxes per copy. */
+.dup-groups {
+  display: grid;
+  gap: 8px;
+}
+.dup-group {
+  border: 1px solid #eef1f4;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+.dup-group-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px 4px;
+}
+.dup-group-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dup-group-meta {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  border-bottom: 1px solid #eef1f4;
+}
+.dup-copies {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: #fafbfc;
+}
+.dup-copy {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.dup-copy:hover {
+  background: #eef2f7;
+}
+.dup-copy.is-keeper {
+  background: #e8f0fe;
+  outline: 1px solid #d2e3fc;
+}
+.dup-copy.is-delete .dup-copy-title {
+  color: #5f6368;
+}
+.dup-group-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 8px 8px;
+  background: #fafbfc;
+}
+.dup-copy input[type='radio'] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+.dup-copy-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dup-copy-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.dup-copy-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60%;
+}
+.dup-keep-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: #e8f0fe;
+  color: #1a73e8;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.dup-kept-tag {
+  background: #f1f3f4;
+  color: #5f6368;
+}
+.dup-delete-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: #fce8e6;
+  color: #b3261e;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.dup-newest-tag {
+  font-size: 10px;
+  background: #fef7e0;
+  color: #b06000;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+.dup-copy-sub {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dup-copy-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.dup-confirm-stack {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+}
+.dup-confirm-stack h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.dup-confirm-delete-section h4 {
+  color: #b3261e;
+}
+.dup-confirm-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dup-confirm-row {
+  background: #f8f9fb;
+  border: 1px solid #eef1f4;
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dup-confirm-row.is-delete {
+  background: #fef8f8;
+  border-color: #f1c5c0;
+}
+.dup-confirm-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dup-confirm-sub {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* Per-section bulk deletes inside each finding card — immediate, no global preview. */
 .empty-delete-selected,

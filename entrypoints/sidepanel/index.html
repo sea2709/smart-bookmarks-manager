@@ -358,6 +358,29 @@
       </form>
     </dialog>
 
+    <!-- Duplicate delete confirm — reviews keepers + deletions before applying -->
+    <dialog id="duplicateConfirmDialog" aria-labelledby="dupConfirmTitle">
+      <form method="dialog" id="duplicateConfirmForm">
+        <h3 id="dupConfirmTitle">Review duplicate deletions</h3>
+        <p class="muted" id="dupConfirmSummary"></p>
+        <div class="dup-confirm-stack">
+          <section>
+            <h4>Keeping (<span id="dupConfirmKeepCount">0</span>)</h4>
+            <ul id="dupConfirmKeepList" class="dup-confirm-list"></ul>
+          </section>
+          <section class="dup-confirm-delete-section">
+            <h4>Deleting (<span id="dupConfirmDeleteCount">0</span>)</h4>
+            <ul id="dupConfirmDeleteList" class="dup-confirm-list"></ul>
+          </section>
+        </div>
+        <p id="dupConfirmError" class="error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="dupConfirmCancel" class="btn-secondary">Back</button>
+          <button type="button" id="dupConfirmApply" class="btn-danger">Delete duplicates</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Delete confirm dialog — replaces window.confirm -->
     <dialog id="deleteDialog" aria-labelledby="deleteTitle">
       <form method="dialog" id="deleteForm">
