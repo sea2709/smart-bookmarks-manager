@@ -496,38 +496,3 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
   }
   return { answer: 'No actions.', actions: [], source: 'fallback' };
 }
-
-// Build a rule-based cleanup plan from an audit when AI is offline.
-// Safe-first: duplicates and empty folders are auto-safe; broken needs confirmation.
-export function planCleanupFallback(audit: BookmarkAudit): BookmarkChatPlan {
-  const findings = (audit && audit.findings) || [];
-  const safe: AuditFinding[] = findings.filter((f) => f.sampleOps && f.sampleOps.length > 0);
-  const ops: ChatOp[] = [];
-  safe.forEach((f) => {
-    (f.sampleOps || []).forEach((op) => {
-      // Deduplicate identical ops (same bookmarkId deleted twice via broken+duplicate overlap).
-      const sig = JSON.stringify(op);
-      if (!ops.some((o) => JSON.stringify(o) === sig)) ops.push(op);
-    });
-  });
-  const parts: string[] = [];
-  safe.forEach((f) => {
-    parts.push(f.title + ' (' + f.count + ')');
-  });
-  let answer = audit && audit.summary ? audit.summary + ' ' : 'Audit ready. ';
-  if (ops.length === 0) {
-    answer += 'No safe auto-fixes — all findings need manual review.';
-  } else {
-    answer +=
-      'Proposed cleanup (rule-based): ' +
-      parts.join(', ') +
-      '. ' +
-      'Apply reviews each delete first; undo is available after apply.';
-  }
-  return {
-    answer,
-    actions: ops,
-    note: 'Fallback cleanup — duplicates, empty folders, merges, tracking, broken.',
-    source: 'fallback',
-  };
-}

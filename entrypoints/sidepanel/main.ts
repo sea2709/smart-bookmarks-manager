@@ -1,13 +1,8 @@
 /* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + organize/capture (4). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
-import {
-  analyzeTree,
-  buildDuplicateInfo,
-  buildRuleCleanupPlan,
-  filterTreeByBucket,
-} from '../../lib/analysis';
-import { planChatFallback, planCleanupFallback } from '../../lib/fallback';
+import { analyzeTree, buildDuplicateInfo, filterTreeByBucket } from '../../lib/analysis';
+import { planChatFallback } from '../../lib/fallback';
 import { $, send } from '../../lib/panel';
 
 // Last previewed organize plan awaiting Apply; cleared after apply or empty preview.
@@ -60,20 +55,10 @@ let chatOffline = false;
 // --- Analyze & Cleanup state ---
 // Latest audit result from analyzeTree; drives summary and findings list.
 let lastAudit: BookmarkAudit | null = null;
-// Findings user checked to include in the next local cleanup preview.
-// Broken is intentionally not pre-checked — unsafe links require explicit opt-in to avoid accidental loss.
-const auditSelectedKinds = new Set<string>([
-  'duplicates',
-  'empty_folders',
-  'duplicate_folders',
-  'tracking',
-]);
-// Previewed cleanup plan from local selections or AI; cleared after apply/discard.
-let pendingAuditPlan: BookmarkChatPlan | null = null;
 // Selected audit bucket: all | account (synced) | device (local) — scoped analysis.
 // Defaults to account (synced) so Analyze & Cleanup opens scoped to the Google account bucket.
 let auditBucket: 'all' | 'account' | 'device' = 'account';
-// True while audit or AI cleanup is running; disables buttons to prevent doubles.
+// True while an audit is running; disables buttons to prevent doubles.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 let auditBusy = false;
 // True after first audit completes; controls empty-state vs results.
@@ -2137,18 +2122,13 @@ function formatDate(ts: number | null): string {
   }
 }
 
-// Set audit busy state on buttons + hint.
+// Set audit busy state on the run button + hint.
 function setAuditBusy(busy: boolean): void {
   auditBusy = busy;
   const runBtn = $('runAuditBtn') as HTMLButtonElement | null;
-  const aiBtn = $('aiCleanupBtn') as HTMLButtonElement | null;
   if (runBtn) {
     runBtn.disabled = busy;
     runBtn.textContent = busy ? 'Scanning…' : '🔍 Run analysis';
-  }
-  if (aiBtn) {
-    aiBtn.disabled = busy;
-    aiBtn.textContent = busy ? 'Thinking…' : '✨ Ask AI to suggest cleanup';
   }
   const hint = $('auditHint') as HTMLElement | null;
   if (hint)
@@ -2206,30 +2186,6 @@ function renderBucketCompare(audit: BookmarkAudit, tree: ChromeBookmarkNode[]): 
   grid.appendChild(mkCard('Device', deviceAudit));
   wrap.appendChild(title);
   wrap.appendChild(grid);
-}
-
-// Update sticky bar visibility and text based on selection.
-function updateAuditSticky(): void {
-  const bar = $('auditStickyBar') as HTMLElement | null;
-  const txt = $('auditStickyText') as HTMLElement | null;
-  if (!bar || !txt) return;
-  if (!lastAudit || !hasAuditedOnce) {
-    bar.hidden = true;
-    return;
-  }
-  const selectedCount = auditSelectedKinds.size;
-  const pendingOps = pendingAuditPlan ? pendingAuditPlan.actions.length : 0;
-  if (selectedCount === 0 && pendingOps === 0) {
-    bar.hidden = true;
-    return;
-  }
-  bar.hidden = false;
-  txt.textContent =
-    selectedCount +
-    ' finding(s) checked' +
-    (pendingOps ? ' · ' + pendingOps + ' op(s) in preview' : ' · not yet previewed');
-  const gen = $('auditStickyGenerate') as HTMLButtonElement | null;
-  if (gen) gen.disabled = selectedCount === 0;
 }
 
 // Filter findings by search text (title/path/url).
@@ -2462,38 +2418,6 @@ function locateBrokenBookmark(id: string): void {
   locateFolderInBrowse(id);
 }
 
-// Sync the broken card master checkbox to per-row selection across the whole bucket-scoped list.
-// No tier filter — finding.items already reflects the Analyze bucket chosen before analysis.
-function syncBrokenMasterState(
-  body: HTMLElement,
-  finding: AuditFinding,
-  excluded: Set<string>,
-  countEl?: HTMLElement,
-): void {
-  const master = body
-    .closest('.finding')
-    ?.querySelector('.finding-check') as HTMLInputElement | null;
-  if (!master) return;
-  const visible = finding.items || [];
-  const avail = visible.filter((it) => !excluded.has(it.id)).length;
-  if (avail === 0) {
-    master.checked = false;
-    master.indeterminate = false;
-    auditSelectedKinds.delete(finding.kind);
-  } else if (avail === visible.length) {
-    master.checked = true;
-    master.indeterminate = false;
-    auditSelectedKinds.add(finding.kind);
-  } else {
-    master.checked = false;
-    master.indeterminate = true;
-    auditSelectedKinds.add(finding.kind);
-  }
-  if (countEl) {
-    countEl.textContent = `${avail} of ${finding.count} selected`;
-  }
-}
-
 // Human label for a per-section bulk button; delete vs clean.
 function bulkActionLabelFor(f: AuditFinding, n: number): string {
   const verb =
@@ -2557,7 +2481,7 @@ function applyFindingDirect(
         handleRunAudit();
       },
     );
-    // After per-section delete, drop this kind from global selection so preview doesn't re-delete stale ids.
+    // After per-section delete, clear exclusions for deleted ids so re-render stays accurate.
     if (finding.kind === 'empty_folders') {
       // already handled via exclusions; clear them for deleted ids
       (plan.actions as ChatOp[]).forEach((op) => {
@@ -2642,15 +2566,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
     btn.className = 'toolbar-btn btn-danger';
     btn.textContent = bulkActionLabelFor(finding, safeOps.length);
     btn.title = 'Merge duplicate folders and delete duplicates now';
-    const master = body
-      .closest('.finding')
-      ?.querySelector('.finding-check') as HTMLInputElement | null;
-    const sync = (): void => {
-      const ok = Boolean(master?.checked);
-      btn.disabled = !ok;
-      btn.textContent = ctlText(safeOps.length);
-    };
-    const ctlText = (n: number): string => bulkActionLabelFor(finding, n);
     btn.addEventListener('click', () => {
       const plan: BookmarkChatPlan = {
         answer: 'Merge duplicate folders — ' + safeOps.length + ' op(s).',
@@ -2660,8 +2575,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
       };
       applyFindingDirect(finding, plan, btn);
     });
-    // master change keeps button enabled in sync
-    if (master) master.addEventListener('change', sync);
     row.appendChild(btn);
     body.appendChild(row);
     // Show list of duplicate folders needing merge
@@ -2681,7 +2594,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
       more.textContent = '+ ' + (finding.count - Math.min(20, finding.items.length)) + ' more';
       body.appendChild(more);
     }
-    sync();
     return;
   }
   // Per-item selectable list for 1:1 deletes/cleans (duplicates, broken, tracking).
@@ -2720,17 +2632,12 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
   listWrap.className = 'finding-items-checklist';
   body.appendChild(listWrap);
   function syncBulk(): void {
-    const master = body
-      .closest('.finding')
-      ?.querySelector('.finding-check') as HTMLInputElement | null;
-    const masterOn = Boolean(master?.checked);
     const avail = (finding.items || []).filter((x) => !excluded.has(x.id));
-    const eff = masterOn ? avail.length : 0;
+    const eff = avail.length;
     countEl.textContent = eff + ' of ' + finding.count + ' selected';
     deleteBtn.textContent = bulkActionLabelFor(
       finding,
       (finding.sampleOps || []).filter((op) => {
-        if (!masterOn) return false;
         if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
           return !excluded.has((op as { bookmarkId: string }).bookmarkId);
         if (op.op === 'delete_folder') return !excluded.has((op as { folderId: string }).folderId);
@@ -2742,10 +2649,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
   function renderList(): void {
     listWrap.innerHTML = '';
     const all = finding.items || [];
-    const master = body
-      .closest('.finding')
-      ?.querySelector('.finding-check') as HTMLInputElement | null;
-    const masterOn = Boolean(master?.checked);
     if (!all.length) {
       const none = document.createElement('div');
       none.className = 'muted empty-none';
@@ -2757,18 +2660,15 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
     all.slice(0, 60).forEach((it) => {
       const isEx = excluded.has(it.id);
       const row = document.createElement('label');
-      row.className =
-        'finding-item-row' + (isEx ? ' is-excluded' : '') + (masterOn ? '' : ' is-disabled');
+      row.className = 'finding-item-row' + (isEx ? ' is-excluded' : '');
       const chk = document.createElement('input');
       chk.type = 'checkbox';
       chk.checked = !isEx;
-      chk.disabled = !masterOn;
       chk.setAttribute('aria-label', 'Include ' + (it.title || it.id) + ' in cleanup');
       chk.addEventListener('change', () => {
         if (chk.checked) excluded.delete(it.id);
         else excluded.add(it.id);
         row.classList.toggle('is-excluded', !chk.checked);
-        refreshLocalCleanupPreview();
         syncBulk();
       });
       const txt = document.createElement('span');
@@ -2784,24 +2684,13 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
   }
   selectAll.addEventListener('click', () => {
     excluded.clear();
-    const master = body
-      .closest('.finding')
-      ?.querySelector('.finding-check') as HTMLInputElement | null;
-    if (master && !master.checked) master.checked = true;
     renderList();
-    refreshLocalCleanupPreview();
   });
   clearAll.addEventListener('click', () => {
     (finding.items || []).forEach((it) => excluded.add(it.id));
     renderList();
-    refreshLocalCleanupPreview();
   });
   deleteBtn.addEventListener('click', () => {
-    const masterOn = Boolean(
-      (body.closest('.finding')?.querySelector('.finding-check') as HTMLInputElement | null)
-        ?.checked,
-    );
-    if (!masterOn) return;
     const ids = new Set((finding.items || []).filter((x) => !excluded.has(x.id)).map((x) => x.id));
     const ops = (finding.sampleOps || []).filter((op: ChatOp) => {
       if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
@@ -2823,11 +2712,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
       deleteBtn,
     );
   });
-  // Keep bulk state in sync when master toggles.
-  const masterEl = body
-    .closest('.finding')
-    ?.querySelector('.finding-check') as HTMLInputElement | null;
-  if (masterEl) masterEl.addEventListener('change', syncBulk);
   renderList();
 }
 
@@ -2836,7 +2720,6 @@ function appendGenericFindingControls(body: HTMLElement, finding: AuditFinding):
 // select-all/clear, show-more/less, and Locate/Delete actions.
 // Per-folder exclusion lets users keep placeholders while bulk-deleting the rest.
 function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): void {
-  const kind = finding.kind;
   pruneEmptyExcluded(finding);
   // Helper paragraph so users know unticking keeps a folder as a placeholder.
   const hint = document.createElement('div');
@@ -2878,20 +2761,16 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
   // Expanded list scrolls taller; collapsed stays compact.
   list.classList.toggle('is-expanded', emptyFolderExpanded);
   body.appendChild(list);
-  // Keep the bulk delete button in sync with selection and master checkbox.
+  // Keep the bulk delete button in sync with per-folder selection.
   function updateEmptyDeleteBtn(): void {
-    const eff = auditSelectedKinds.has(kind)
-      ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length
-      : 0;
+    const eff = (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length;
     deleteSelected.textContent = 'Delete selected (' + eff + ')';
     deleteSelected.disabled = eff === 0;
     deleteSelected.setAttribute('aria-label', 'Delete ' + eff + ' selected empty folders now');
   }
-  // Bulk delete selected empty folders without going through the global preview.
+  // Bulk delete selected empty folders directly.
   deleteSelected.addEventListener('click', () => {
-    const eff = auditSelectedKinds.has(kind)
-      ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id))
-      : [];
+    const eff = (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id));
     if (!eff.length) return;
     const ids = eff.map((x) => x.id);
     const ops = (finding.sampleOps || []).filter(
@@ -2914,9 +2793,7 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
     const all = finding.items || [];
     list.innerHTML = '';
     // Update header count: effective selection vs total.
-    const effectiveSelected = auditSelectedKinds.has(kind)
-      ? all.filter((it) => !emptyFolderExcluded.has(it.id)).length
-      : 0;
+    const effectiveSelected = all.filter((it) => !emptyFolderExcluded.has(it.id)).length;
     countEl.textContent = effectiveSelected + ' of ' + finding.count + ' selected';
     updateEmptyDeleteBtn();
     toggleList.textContent = emptyFolderExpanded ? 'Show less' : 'Show all ' + all.length;
@@ -2933,27 +2810,21 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
     const slice = all.slice(0, limit);
     slice.forEach((it) => {
       const isExcluded = emptyFolderExcluded.has(it.id);
-      const isDisabled = !auditSelectedKinds.has(kind);
       const row = document.createElement('div');
-      row.className =
-        'empty-row' + (isExcluded ? ' is-excluded' : '') + (isDisabled ? ' is-disabled' : '');
+      row.className = 'empty-row' + (isExcluded ? ' is-excluded' : '');
       row.dataset.id = it.id;
       const chk = document.createElement('input');
       chk.type = 'checkbox';
       chk.className = 'empty-check';
       chk.checked = !isExcluded;
-      chk.disabled = isDisabled;
       chk.setAttribute('aria-label', 'Include ' + (it.title || 'folder') + ' in cleanup');
       chk.title = 'Untick to keep this empty folder as a placeholder';
       chk.addEventListener('change', () => {
         if (chk.checked) emptyFolderExcluded.delete(it.id);
         else emptyFolderExcluded.add(it.id);
         row.classList.toggle('is-excluded', !chk.checked);
-        refreshLocalCleanupPreview();
         // Update count without re-rendering rows (keeps scroll).
-        const eff = auditSelectedKinds.has(kind)
-          ? (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length
-          : 0;
+        const eff = (finding.items || []).filter((x) => !emptyFolderExcluded.has(x.id)).length;
         countEl.textContent = eff + ' of ' + finding.count + ' selected';
         updateEmptyDeleteBtn();
       });
@@ -3059,21 +2930,11 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
   }
   selectAll.addEventListener('click', () => {
     emptyFolderExcluded.clear();
-    // Ensure master is checked so Select all takes effect.
-    if (!auditSelectedKinds.has(kind)) {
-      auditSelectedKinds.add(kind);
-      const master = body
-        .closest('.finding')
-        ?.querySelector('.finding-check') as HTMLInputElement | null;
-      if (master) master.checked = true;
-    }
     renderList();
-    refreshLocalCleanupPreview();
   });
   clearAll.addEventListener('click', () => {
     (finding.items || []).forEach((it) => emptyFolderExcluded.add(it.id));
     renderList();
-    refreshLocalCleanupPreview();
   });
   toggleList.addEventListener('click', () => {
     emptyFolderExpanded = !emptyFolderExpanded;
@@ -3132,8 +2993,6 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
     deleteSelected.textContent = `Delete selected (${eff})`;
     deleteSelected.disabled = eff === 0;
     deleteSelected.setAttribute('aria-label', `Delete ${eff} selected risky links now`);
-    // Keep master indeterminate in sync with per-row selection without disabling rows.
-    syncBrokenMasterState(body, finding, excluded, countEl);
   }
   // Render all risk tiers together from the single Analyze bucket scope.
   function renderGrouped(): void {
@@ -3244,7 +3103,6 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
           if (chk.checked) excluded.delete(it.id);
           else excluded.add(it.id);
           row.classList.toggle('is-excluded', !chk.checked);
-          refreshLocalCleanupPreview();
           syncCounts();
           // Update group delete count.
           const newAvail = list.filter((x) => !excluded.has(x.id)).length;
@@ -3334,15 +3192,10 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
   }
   function syncAll(): void {
     renderGrouped();
-    refreshLocalCleanupPreview();
   }
   selectAll.addEventListener('click', () => {
     // Select all across every tier — Analyze bucket is the only scope.
     (finding.items || []).forEach((it) => excluded.delete(it.id));
-    const master = body
-      .closest('.finding')
-      ?.querySelector('.finding-check') as HTMLInputElement | null;
-    if (master && !master.checked) master.checked = true;
     syncAll();
   });
   clearAll.addEventListener('click', () => {
@@ -3370,10 +3223,6 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
       deleteSelected,
     );
   });
-  const masterEl = body
-    .closest('.finding')
-    ?.querySelector('.finding-check') as HTMLInputElement | null;
-  if (masterEl) masterEl.addEventListener('change', syncCounts);
   // Seed: unsafe items start unticked (excluded) so bulk delete never touches them by accident.
   // Guarded per audit count so re-renders with same data don't re-exclude user-ticked items.
   if (brokenSeededFor.get(kind) !== finding.count) {
@@ -3437,7 +3286,6 @@ function renderAudit(audit: BookmarkAudit): void {
     ($('auditSuggestions') as HTMLElement).hidden = true;
     ($('auditFindings') as HTMLElement).hidden = true;
     ($('auditFindingsToolbar') as HTMLElement).hidden = true;
-    updateAuditSticky();
     const hint = $('auditHint') as HTMLElement | null;
     if (hint) hint.textContent = 'Empty bucket';
     return;
@@ -3542,11 +3390,7 @@ function renderAudit(audit: BookmarkAudit): void {
       if (kind) {
         btn.title = 'Jump to ' + s.title;
         btn.addEventListener('click', () => {
-          auditSelectedKinds.add(kind);
-          // Keep manual kinds selectable even without ops.
           highlightFinding(kind);
-          updateAuditSticky();
-          refreshLocalCleanupPreview();
         });
       }
       li.appendChild(btn);
@@ -3556,13 +3400,9 @@ function renderAudit(audit: BookmarkAudit): void {
     suggWrap.hidden = true;
   }
   renderFindings(audit);
-  hideAuditCleanupPlan();
-  const aiNote = $('auditAiNote') as HTMLElement | null;
-  if (aiNote) aiNote.hidden = true;
-  updateAuditSticky();
 }
 
-// Render findings list with checkboxes; selection drives local cleanup preview.
+// Render findings list with per-item review checkboxes for direct cleanup.
 function renderFindings(audit: BookmarkAudit): void {
   const wrap = $('auditFindings') as HTMLElement;
   const toolbar = $('auditFindingsToolbar') as HTMLElement | null;
@@ -3576,7 +3416,6 @@ function renderFindings(audit: BookmarkAudit): void {
     empty.textContent = 'No issues — your collection is in good shape.';
     wrap.appendChild(empty);
     if (countEl) countEl.textContent = '';
-    updateAuditSticky();
     return;
   }
   const filtered = audit.findings.filter((f) => findingMatches(f, auditFindingsFilter));
@@ -3588,18 +3427,10 @@ function renderFindings(audit: BookmarkAudit): void {
     wrap.appendChild(empty);
     if (toolbar) toolbar.hidden = false;
     if (countEl) countEl.textContent = '0 of ' + audit.findings.length + ' shown';
-    updateAuditSticky();
     return;
   }
   if (toolbar) toolbar.hidden = false;
-  if (countEl)
-    countEl.textContent =
-      filtered.length +
-      ' of ' +
-      audit.findings.length +
-      ' shown · ' +
-      auditSelectedKinds.size +
-      ' checked';
+  if (countEl) countEl.textContent = filtered.length + ' of ' + audit.findings.length + ' shown';
   wrap.hidden = false;
   // Sorted by severity then count for scannability.
   const sorted = [...filtered].sort((a, b) => {
@@ -3613,151 +3444,6 @@ function renderFindings(audit: BookmarkAudit): void {
     card.dataset.kind = f.kind;
     const head = document.createElement('div');
     head.className = 'finding-head';
-    const chk = document.createElement('input');
-    chk.type = 'checkbox';
-    chk.className = 'finding-check';
-    chk.checked = auditSelectedKinds.has(f.kind);
-    chk.setAttribute('aria-label', 'Include ' + f.title + ' in cleanup');
-    // All kinds are selectable; manual-only kinds produce no ops but inform AI/preview note.
-    chk.title = isManualOnly
-      ? 'Manual only — will be noted in preview, no auto-delete'
-      : 'Include in cleanup plan';
-    chk.addEventListener('change', () => {
-      if (chk.checked) auditSelectedKinds.add(f.kind);
-      else auditSelectedKinds.delete(f.kind);
-      // Sync per-folder checkboxes so unchecking the card disables row-level controls.
-      if (f.kind === 'broken') {
-        // Broken uses derived master (per-row is source of truth) — never disable rows.
-        // Master toggles all tiers in the chosen Analyze bucket, indeterminate when partial.
-        const cardEl = chk.closest('.finding') as HTMLElement | null;
-        if (cardEl) {
-          const ex = excludedFor(f.kind);
-          const visible = f.items || [];
-          if (chk.checked) {
-            visible.forEach((it) => ex.delete(it.id));
-            cardEl.querySelectorAll('.broken-row').forEach((r) => {
-              const cb = r.querySelector('.broken-check') as HTMLInputElement | null;
-              if (cb) {
-                cb.checked = true;
-                cb.disabled = false;
-              }
-              r.classList.remove('is-excluded');
-              r.classList.remove('is-disabled');
-            });
-          } else {
-            visible.forEach((it) => ex.add(it.id));
-            cardEl.querySelectorAll('.broken-row').forEach((r) => {
-              const cb = r.querySelector('.broken-check') as HTMLInputElement | null;
-              if (cb) cb.checked = false;
-              r.classList.add('is-excluded');
-            });
-          }
-          chk.indeterminate = false;
-          const countInBroken = cardEl.querySelector(
-            '.broken-controls .empty-count',
-          ) as HTMLElement | null;
-          if (countInBroken) {
-            const eff = (f.items || []).filter((x) => !ex.has(x.id)).length;
-            countInBroken.textContent = eff + ' of ' + f.count + ' selected';
-          }
-          const delBtn = cardEl.querySelector(
-            '.broken-delete-selected',
-          ) as HTMLButtonElement | null;
-          if (delBtn) {
-            const eff = (f.items || []).filter((x) => !ex.has(x.id)).length;
-            delBtn.textContent = 'Delete selected (' + eff + ')';
-            delBtn.disabled = eff === 0;
-          }
-          // Per-group delete buttons stay in sync.
-          cardEl.querySelectorAll('.broken-group').forEach((g) => {
-            const tier = (g as HTMLElement).dataset.tier as BrokenTier;
-            const list = (f.items || []).filter((it) => brokenTierForItem(it) === tier);
-            const avail = list.filter((x) => !ex.has(x.id)).length;
-            const btn = g.querySelector(
-              '.broken-group-actions .danger',
-            ) as HTMLButtonElement | null;
-            if (btn) {
-              btn.textContent = `Delete (${avail})`;
-              btn.disabled = avail === 0;
-            }
-          });
-        }
-      } else if (f.kind === 'empty_folders') {
-        const cardEl = chk.closest('.finding') as HTMLElement | null;
-        const rows = cardEl
-          ? (cardEl.querySelectorAll('.empty-row') as NodeListOf<HTMLElement>)
-          : [];
-        rows.forEach((r) => {
-          const cb = r.querySelector('.empty-check') as HTMLInputElement | null;
-          if (cb) cb.disabled = !chk.checked;
-          r.classList.toggle('is-disabled', !chk.checked);
-        });
-        // Refresh count text inside empty controls without rebuilding the list.
-        const countInEmpty = cardEl?.querySelector('.empty-count') as HTMLElement | null;
-        if (countInEmpty) {
-          const eff = chk.checked
-            ? (f.items || []).filter((it) => !emptyFolderExcluded.has(it.id)).length
-            : 0;
-          countInEmpty.textContent = eff + ' of ' + f.count + ' selected';
-        }
-        // Keep the per-section delete button in sync with the master.
-        const delBtn = cardEl?.querySelector('.empty-delete-selected') as HTMLButtonElement | null;
-        if (delBtn) {
-          const eff = chk.checked
-            ? (f.items || []).filter((it) => !emptyFolderExcluded.has(it.id)).length
-            : 0;
-          delBtn.textContent = 'Delete selected (' + eff + ')';
-          delBtn.disabled = eff === 0;
-          delBtn.setAttribute('aria-label', 'Delete ' + eff + ' selected empty folders now');
-        }
-      } else {
-        // Generic findings: disable per-item checkboxes and bulk button when master is off.
-        const cardEl = chk.closest('.finding') as HTMLElement | null;
-        if (cardEl) {
-          const itemRows = cardEl.querySelectorAll('.finding-item-row');
-          itemRows.forEach((r) => {
-            const cb = r.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-            if (cb) cb.disabled = !chk.checked;
-            r.classList.toggle('is-disabled', !chk.checked);
-          });
-          const genCount = cardEl.querySelector('.empty-count') as HTMLElement | null;
-          if (genCount) {
-            const ex = excludedFor(f.kind);
-            const eff = chk.checked ? (f.items || []).filter((x) => !ex.has(x.id)).length : 0;
-            genCount.textContent = eff + ' of ' + f.count + ' selected';
-          }
-          const bulkBtn = cardEl.querySelector(
-            '.finding-bulk-btn, .finding-bulk-row .toolbar-btn',
-          ) as HTMLButtonElement | null;
-          if (bulkBtn) {
-            const ex = excludedFor(f.kind);
-            const eff = chk.checked ? (f.items || []).filter((x) => !ex.has(x.id)).length : 0;
-            bulkBtn.disabled = eff === 0;
-            bulkBtn.textContent = bulkActionLabelFor(
-              f,
-              (f.sampleOps || []).filter((op: ChatOp) => {
-                if (!chk.checked) return false;
-                if (op.op === 'delete_bookmark' || op.op === 'rename_bookmark')
-                  return !ex.has((op as { bookmarkId: string }).bookmarkId);
-                if (op.op === 'delete_folder')
-                  return !ex.has((op as { folderId: string }).folderId);
-                return true;
-              }).length,
-            );
-          }
-        }
-      }
-      refreshLocalCleanupPreview();
-      if (countEl)
-        countEl.textContent =
-          filtered.length +
-          ' of ' +
-          audit.findings.length +
-          ' shown · ' +
-          auditSelectedKinds.size +
-          ' checked';
-      updateAuditSticky();
-    });
     const title = document.createElement('span');
     title.className = 'finding-title';
     title.textContent = f.title;
@@ -3777,7 +3463,6 @@ function renderFindings(audit: BookmarkAudit): void {
       e.stopPropagation();
       toggleFindingCollapsed(f.kind);
     });
-    head.appendChild(chk);
     head.appendChild(title);
     head.appendChild(badge);
     if (isManualOnly) {
@@ -3789,7 +3474,7 @@ function renderFindings(audit: BookmarkAudit): void {
     }
     head.appendChild(toggle);
     head.addEventListener('click', (e) => {
-      if ((e.target as HTMLElement).closest('input, button')) return;
+      if ((e.target as HTMLElement).closest('button')) return;
       toggleFindingCollapsed(f.kind);
     });
     card.appendChild(head);
@@ -3810,178 +3495,6 @@ function renderFindings(audit: BookmarkAudit): void {
     card.appendChild(body);
     wrap.appendChild(card);
   });
-  updateAuditSticky();
-}
-
-// Hide the cleanup preview card and clear its state.
-function hideAuditCleanupPlan(): void {
-  const card = $('auditCleanupCard') as HTMLElement | null;
-  if (card) card.hidden = true;
-  const list = $('auditCleanupList') as HTMLElement | null;
-  if (list) list.innerHTML = '';
-  const summary = $('auditCleanupSummary') as HTMLElement | null;
-  if (summary) summary.textContent = '';
-  const title = $('auditCleanupTitle') as HTMLElement | null;
-  if (title) title.textContent = 'Cleanup preview — review before applying';
-  const bulk = $('auditBulkHint') as HTMLElement | null;
-  if (bulk) bulk.textContent = '';
-  pendingAuditPlan = null;
-  const err = $('auditApplyError') as HTMLElement | null;
-  if (err) err.textContent = '';
-  updateAuditSticky();
-}
-
-// Show a cleanup plan in the preview card (reuses chat-action visuals).
-function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
-  pendingAuditPlan = plan;
-  const card = $('auditCleanupCard') as HTMLElement | null;
-  const list = $('auditCleanupList') as HTMLElement | null;
-  const summary = $('auditCleanupSummary') as HTMLElement | null;
-  const title = $('auditCleanupTitle') as HTMLElement | null;
-  const bulk = $('auditBulkHint') as HTMLElement | null;
-  const applyBtn = $('auditApplyBtn') as HTMLButtonElement | null;
-  if (!card || !list) return;
-  list.innerHTML = '';
-  if (summary) summary.textContent = plan.answer || 'Review the actions below.';
-  // Dynamic title counts.
-  const delCount = (plan.actions || []).filter(
-    (a) => a.op === 'delete_bookmark' || a.op === 'delete_folder',
-  ).length;
-  const moveCount = (plan.actions || []).filter(
-    (a) => a.op === 'move_bookmark' || a.op === 'move_folder',
-  ).length;
-  const editCount = (plan.actions || []).filter(
-    (a) => a.op === 'rename_bookmark' || a.op === 'rename_folder',
-  ).length;
-  const createCount = (plan.actions || []).filter(
-    (a) => a.op === 'create_folder' || a.op === 'create_bookmark',
-  ).length;
-  const totalOps = (plan.actions || []).length;
-  if (title) {
-    const parts: string[] = [];
-    if (delCount) parts.push(delCount + ' deletes');
-    if (moveCount) parts.push(moveCount + ' moves');
-    if (editCount) parts.push(editCount + ' edits');
-    if (createCount) parts.push(createCount + ' creates');
-    title.textContent = totalOps
-      ? 'Cleanup preview — ' + parts.join(', ') + ' (' + totalOps + ' ops)'
-      : 'Cleanup preview — review before applying';
-  }
-  if (bulk) {
-    bulk.textContent =
-      totalOps > 20 ? 'Bulk operation — apply will run each step with per-op error handling.' : '';
-  }
-  if (!plan.actions || plan.actions.length === 0) {
-    if (applyBtn) applyBtn.disabled = true;
-    card.hidden = false;
-    const hasManual = auditSelectedKinds.size > 0;
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.textContent = hasManual
-      ? 'Selected findings need manual review — no safe batch deletes. Try "Ask AI" for nuanced plan.'
-      : 'No safe actions — choose checkboxes above and regenerate, or ask AI.';
-    list.appendChild(empty);
-    updateAuditSticky();
-    return;
-  }
-  plan.actions.forEach((op) => {
-    const li = document.createElement('li');
-    li.className =
-      'chat-action' + (op.op === 'delete_bookmark' || op.op === 'delete_folder' ? ' danger' : '');
-    const kind =
-      op.op === 'create_folder'
-        ? 'Create folder'
-        : op.op === 'rename_folder'
-          ? 'Rename folder'
-          : op.op === 'move_folder'
-            ? 'Move folder'
-            : op.op === 'move_bookmark'
-              ? 'Move bookmark'
-              : op.op === 'rename_bookmark'
-                ? 'Edit bookmark'
-                : op.op === 'create_bookmark'
-                  ? 'Create bookmark'
-                  : op.op === 'delete_bookmark' || op.op === 'delete_folder'
-                    ? 'Delete'
-                    : 'Action';
-    const tag = document.createElement('span');
-    tag.className = 'op-tag';
-    tag.textContent = kind;
-    const txt = document.createElement('span');
-    txt.className = 'op-text';
-    // Reuse describeChatOp when possible; fallback to JSON for unknown ids.
-    try {
-      txt.textContent = describeChatOp(op);
-    } catch {
-      txt.textContent = JSON.stringify(op).slice(0, 180);
-    }
-    li.appendChild(tag);
-    li.appendChild(txt);
-    list.appendChild(li);
-  });
-  card.hidden = false;
-  if (applyBtn) applyBtn.disabled = false;
-  updateAuditSticky();
-}
-
-// Rebuild a local cleanup preview from the current checkbox selection.
-// Empty-folders ops are filtered through per-folder exclusions so unticked placeholders are kept.
-function refreshLocalCleanupPreview(): void {
-  if (!lastAudit) return;
-  const allChecked = (lastAudit.findings || []).filter((f) => auditSelectedKinds.has(f.kind));
-  const selected = allChecked.filter((f) => f.sampleOps && f.sampleOps.length);
-  const hasManualChecked = allChecked.some((f) => !f.sampleOps || f.sampleOps.length === 0);
-  if (allChecked.length === 0) {
-    hideAuditCleanupPlan();
-    return;
-  }
-  // Include tracking/broken etc. already in audit.sampleOps; dedupe.
-  const seen = new Set<string>();
-  const ops: ChatOp[] = [];
-  selected.forEach((f) => {
-    (f.sampleOps || []).forEach((op) => {
-      // Per-item exclusions from row unticks (empty folders + duplicates/broken/tracking).
-      const exSet = excludedFor(f.kind);
-      if (op.op === 'delete_folder' && exSet.has((op as { folderId: string }).folderId)) return;
-      if (op.op === 'delete_bookmark' && exSet.has((op as { bookmarkId: string }).bookmarkId))
-        return;
-      if (op.op === 'rename_bookmark' && exSet.has((op as { bookmarkId: string }).bookmarkId))
-        return;
-      const sig = JSON.stringify(op);
-      if (!seen.has(sig)) {
-        seen.add(sig);
-        ops.push(op);
-      }
-    });
-  });
-  if (ops.length === 0) {
-    // Only manual finds checked — show empty preview with AI hint instead of hiding.
-    const plan: BookmarkChatPlan = {
-      answer: hasManualChecked
-        ? 'Selected findings need manual review (stale, untitled, etc.). No safe batch deletes — ask AI for a plan or review manually above.'
-        : 'No safe actions for the selected findings.',
-      actions: [],
-      note: 'Local — manual findings require human decision.',
-      source: 'fallback',
-    };
-    showAuditCleanupPlan(plan);
-    return;
-  }
-  const kinds = selected.map((f) => f.title).join(', ');
-  const plan: BookmarkChatPlan = {
-    answer:
-      'Local cleanup: ' +
-      ops.length +
-      ' action' +
-      (ops.length === 1 ? '' : 's') +
-      ' for ' +
-      kinds +
-      '. Apply reviews each step; undo via toast restore.',
-    actions: ops,
-    note: 'Local — tick findings above to include them.',
-    source: 'fallback',
-  };
-  showAuditCleanupPlan(plan);
 }
 
 // Label for the active audit bucket as shown in the hint row.
@@ -4009,10 +3522,8 @@ function setAuditBucket(next: 'all' | 'account' | 'device'): void {
   auditBucket = next;
   syncAuditBucketUI();
   if (hasAuditedOnce) {
-    // Scope subsequent audit + cleanup to the newly picked bucket without clearing selection.
+    // Scope subsequent audit to the newly picked bucket.
     handleRunAudit();
-  } else {
-    hideAuditCleanupPlan();
   }
 }
 
@@ -4120,7 +3631,6 @@ function handleRunAudit(): void {
   const err = $('auditError') as HTMLElement | null;
   if (err) err.textContent = '';
   setAuditBusy(true);
-  hideAuditCleanupPlan();
   // Try background first so the audit sees the freshest chrome.bookmarks tree.
   send({ type: 'RUN_AUDIT', bucket: auditBucket })
     .then((r: PanelResponse) => {
@@ -4163,127 +3673,6 @@ function handleRunAudit(): void {
             setAuditBusy(false);
           });
       }
-    });
-}
-
-// Ask Muse (background) for an AI cleanup plan; falls back to rule plan when offline.
-function handleAICleanup(): void {
-  const err = $('auditError') as HTMLElement | null;
-  if (err) err.textContent = '';
-  setAuditBusy(true);
-  hideAuditCleanupPlan();
-  const doFallback = (): void => {
-    if (!lastAudit) {
-      // No audit yet — run one first, then plan.
-      handleRunAudit();
-      setTimeout(() => {
-        if (lastAudit) {
-          const plan = planCleanupFallback(lastAudit);
-          if (plan) showAuditCleanupPlan(plan);
-        }
-        setAuditBusy(false);
-      }, 400);
-      return;
-    }
-    const plan = planCleanupFallback(lastAudit);
-    showAuditCleanupPlan(plan);
-    const note = $('auditAiNote') as HTMLElement | null;
-    if (note) {
-      note.hidden = false;
-      note.textContent =
-        'Offline / not configured — showing rule-based suggestions. Configure Muse key in Settings for AI planning.';
-    }
-    setAuditBusy(false);
-  };
-  send({ type: 'AI_CLEANUP_PREVIEW', bucket: auditBucket })
-    .then((r: PanelResponse) => {
-      if (r.ok && r.chatPlan) {
-        const plan = r.chatPlan as BookmarkChatPlan;
-        showAuditCleanupPlan(plan);
-        const note = $('auditAiNote') as HTMLElement | null;
-        if (note) {
-          note.hidden = false;
-          note.textContent = plan.answer || 'AI plan ready.';
-        }
-        setAuditBusy(false);
-        return;
-      }
-      if (r.error === 'unknown message') {
-        // Stale background — use local rule plan.
-        if (lastAudit) {
-          const plan = buildRuleCleanupPlan(lastAudit);
-          showAuditCleanupPlan(plan);
-          const note = $('auditAiNote') as HTMLElement | null;
-          if (note) {
-            note.hidden = false;
-            note.textContent =
-              'Background is older — showing local rule-based plan. Reload the extension to enable AI cleanup.';
-          }
-          setAuditBusy(false);
-        } else {
-          doFallback();
-        }
-        return;
-      }
-      if (err) err.textContent = r.error || 'AI cleanup failed.';
-      setAuditBusy(false);
-    })
-    .catch(() => {
-      doFallback();
-    });
-}
-
-// Apply the previewed audit cleanup plan, then refresh Browse + Audit.
-function applyAuditCleanupPlan(): void {
-  if (!pendingAuditPlan) return;
-  const plan = pendingAuditPlan;
-  const err = $('auditApplyError') as HTMLElement | null;
-  if (err) err.textContent = '';
-  const doApply = (
-    result: { applied: number; errors?: string[] } | null,
-    errorMsg: string | null,
-  ): void => {
-    if (errorMsg) {
-      if (err) err.textContent = errorMsg;
-      return;
-    }
-    const applied = result ? result.applied : 0;
-    const errs = result && result.errors ? result.errors : [];
-    showToast(
-      'Cleanup applied ' +
-        applied +
-        ' change(s).' +
-        (errs.length ? ' Errors: ' + errs.join('; ') : ''),
-      () => {
-        refreshTree();
-        refreshCategories();
-        handleRunAudit();
-      },
-    );
-    hideAuditCleanupPlan();
-    refreshTree();
-    refreshCategories();
-    // Re-audit after a tick so counts reflect applied deletes.
-    setTimeout(() => handleRunAudit(), 350);
-  };
-  send({ type: 'APPLY_CHAT_PLAN', plan: plan })
-    .then((r: PanelResponse) => {
-      if (!r.ok) {
-        if (r.error === 'unknown message') {
-          applyChatPlanDirect(plan)
-            .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
-            .catch((e: Error) => doApply(null, e.message));
-          return;
-        }
-        doApply(null, r.error || 'apply failed');
-        return;
-      }
-      doApply(r.result || { applied: plan.actions.length }, null);
-    })
-    .catch(() => {
-      applyChatPlanDirect(plan)
-        .then((res) => doApply({ applied: res.applied, errors: res.errors }, null))
-        .catch((e: Error) => doApply(null, e.message));
     });
 }
 
@@ -4729,18 +4118,7 @@ function bind(): void {
 
   // --- Analyze & Cleanup bindings ---
   const runAuditBtn = $('runAuditBtn') as HTMLButtonElement | null;
-  const aiCleanupBtn = $('aiCleanupBtn') as HTMLButtonElement | null;
-  const auditApplyBtn = $('auditApplyBtn') as HTMLButtonElement | null;
-  const auditDiscardBtn = $('auditDiscardBtn') as HTMLButtonElement | null;
   if (runAuditBtn) runAuditBtn.addEventListener('click', handleRunAudit);
-  if (aiCleanupBtn) aiCleanupBtn.addEventListener('click', handleAICleanup);
-  if (auditApplyBtn) auditApplyBtn.addEventListener('click', applyAuditCleanupPlan);
-  if (auditDiscardBtn)
-    auditDiscardBtn.addEventListener('click', () => {
-      hideAuditCleanupPlan();
-      const note = $('auditAiNote') as HTMLElement | null;
-      if (note) note.hidden = true;
-    });
   // Findings filter + legend actions.
   const findingsSearch = $('auditFindingsSearch') as HTMLInputElement | null;
   const clearFindings = $('clearAuditFindingsSearch') as HTMLButtonElement | null;
@@ -4771,7 +4149,6 @@ function bind(): void {
   }
   const expandAll = $('auditExpandAll') as HTMLButtonElement | null;
   const collapseAll = $('auditCollapseAll') as HTMLButtonElement | null;
-  const selectAll = $('auditSelectAllBtn') as HTMLButtonElement | null;
   if (expandAll)
     expandAll.addEventListener('click', () => {
       auditCollapsed.clear();
@@ -4781,29 +4158,6 @@ function bind(): void {
     collapseAll.addEventListener('click', () => {
       (lastAudit?.findings || []).forEach((f) => auditCollapsed.add(f.kind));
       if (lastAudit) renderFindings(lastAudit);
-    });
-  if (selectAll)
-    selectAll.addEventListener('click', () => {
-      if (!lastAudit) return;
-      (lastAudit.findings || []).forEach((f) => {
-        if (f.sampleOps && f.sampleOps.length) auditSelectedKinds.add(f.kind);
-      });
-      refreshLocalCleanupPreview();
-      renderFindings(lastAudit);
-    });
-  // Sticky bar actions.
-  const stickyGen = $('auditStickyGenerate') as HTMLButtonElement | null;
-  const stickyJump = $('auditStickyJump') as HTMLButtonElement | null;
-  if (stickyGen)
-    stickyGen.addEventListener('click', () => {
-      refreshLocalCleanupPreview();
-      const card = $('auditCleanupCard') as HTMLElement | null;
-      if (card && !card.hidden) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    });
-  if (stickyJump)
-    stickyJump.addEventListener('click', () => {
-      const card = $('auditCleanupCard') as HTMLElement | null;
-      if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
   // Segmented arrow-key navigation (a11y) for audit buckets.
   auditSegBtns.forEach((b, idx) => {

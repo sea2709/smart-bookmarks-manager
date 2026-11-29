@@ -14,7 +14,7 @@ import {
   moveBookmarkNode,
 } from './bookmarks';
 import { captureActiveTab } from './capture';
-import { previewCleanup, runAudit } from './analyze';
+import { runAudit } from './analyze';
 import { applyChatPlan, applyOrganizePlan } from './organize';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
@@ -342,18 +342,6 @@ export function onMessage(
       return runAudit((msg.bucket as AuditBucket) || 'all').then(
         (audit: BookmarkAudit) => {
           sendResponse({ ok: true, audit });
-        },
-        (e: Error) => {
-          sendResponse({ ok: false, error: e.message });
-        },
-      );
-    if (msg.type === 'AI_CLEANUP_PREVIEW')
-      return previewCleanup(
-        msg.userNote as string | undefined,
-        (msg.bucket as AuditBucket) || 'all',
-      ).then(
-        (plan: BookmarkChatPlan) => {
-          sendResponse({ ok: true, chatPlan: plan });
         },
         (e: Error) => {
           sendResponse({ ok: false, error: e.message });

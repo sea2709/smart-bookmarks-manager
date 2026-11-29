@@ -32,7 +32,7 @@ The side panel has four sections, plus a global shortcut:
 
 ### 3. 📊 Analyze & Cleanup
 
-Deterministic scan of the live bookmark tree (no model needed), plus optional AI cleanup planning.
+Deterministic scan of the live bookmark tree (no model needed).
 
 - **Totals:** bookmarks, folders, empty folders, duplicate groups, orphans (root-level), avg per folder, max depth, oldest/newest added.
 - **Findings:**
@@ -48,8 +48,8 @@ Deterministic scan of the live bookmark tree (no model needed), plus optional AI
   - Deep nesting (depth > 3)
   - Top domains (top 8 with %)
 - **Suggested next steps** ordered list from findings.
-- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean), global sticky bar, and bucket compare.
-- **Cleanup:** per-section local apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) and **AI cleanup** (`Ask AI to suggest cleanup`) that turns the audit into a previewable `BookmarkChatPlan`. Both go through the same preview → apply → undo flow.
+- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean), and bucket compare.
+- **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) with per-op error handling and undo.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 
 ### 4. ✨ Organize
@@ -92,7 +92,6 @@ When Muse Ember is unreachable or unconfigured:
 - **Capture:** rule-based placement (`classifyByRules`) — token overlap plus heuristics for dev/news/video, else `Inbox`.
 - **Chat:** rule-based handler (`planChatFallback`) — regex-parsed `create folder`, `create bookmark`, `rename`, `move`, `delete` plus Q&A (`how many`, `list`, `duplicates`, `overview`).
 - **Organize:** no-op plan with note `Offline: organize requires Muse Ember` (avoids guessing bulk moves).
-- **Cleanup:** rule-based plan from safe audit findings (`duplicates`, `empty_folders`, `duplicate_folders`, `tracking`, `broken`) with dedupe of overlapping ops.
 
 ## Develop (TypeScript + WXT)
 
@@ -120,18 +119,18 @@ Run `npm run typecheck && npm run lint && npm run format:check` before submittin
 
 - `wxt.config.ts` — WXT config with MV3 manifest, permissions, host_permissions, and `capture-tab` shortcut, dev server on `localhost:3000`, sourcemaps in dev.
 - `entrypoints/background/index.ts` — MV3 service worker: capture, dedupe, auto-move, verify plumbing, `chrome.commands`, `chrome.action` → sidePanel, `chrome.bookmarks` sync events.
-- `entrypoints/background/messages.ts` — panel → background router (`CAPTURE`, `GET_SETTINGS`, `SAVE_SETTINGS`, `ORGANIZE_PREVIEW`, `APPLY_ORGANIZE`, `CHAT_PREVIEW`, `APPLY_CHAT_PLAN`, `AI_CLEANUP_PREVIEW`, `RUN_AUDIT`, `GET_BOOKMARK_TREE`, `MOVE_BOOKMARK`, `CREATE_FOLDER`, `DELETE_BOOKMARK`, `DELETE_FOLDER`, `MOVE_PENDING`, etc.)
+- `entrypoints/background/messages.ts` — panel → background router (`CAPTURE`, `GET_SETTINGS`, `SAVE_SETTINGS`, `ORGANIZE_PREVIEW`, `APPLY_ORGANIZE`, `CHAT_PREVIEW`, `APPLY_CHAT_PLAN`, `RUN_AUDIT`, `GET_BOOKMARK_TREE`, `MOVE_BOOKMARK`, `CREATE_FOLDER`, `DELETE_BOOKMARK`, `DELETE_FOLDER`, `MOVE_PENDING`, etc.)
 - `entrypoints/background/capture.ts` — capture flow: tab → classify → move/create → pending-verify ticket.
 - `entrypoints/background/classify.ts` — active tab lookup, excerpt fetch, Muse vs. fallback pick.
 - `entrypoints/background/bookmarks.ts` — `chrome.bookmarks` wrappers (list categories, tree, CRUD, duplicate info, folder options).
-- `entrypoints/background/analyze.ts` — runs the deterministic audit and AI/fallback cleanup planning.
+- `entrypoints/background/analyze.ts` — runs the deterministic audit.
 - `entrypoints/background/organize.ts` — applies previewed organize/chat plans in order (`clientName` for create-then-move, `parentRef` for nested).
 - `entrypoints/background/storage.ts` — `chrome.storage.local` helpers and panel notifications (`TREE_CHANGED`, `PENDING_UPDATED`).
 - `lib/types.d.ts` — shared types for storage, classification, audit, chat, and messaging (type-only).
 - `lib/defaults.ts` — storage keys, build-time API base URL/model, fallback folder, default classifier prompt.
-- `lib/muse_client.ts` — Muse Ember cloud client (OpenAI Responses API via `openai` SDK, `dangerouslyAllowBrowser`, `json_object` format): `classify`, `planOrganize`, `planChat`, `planCleanup`, `testConnection`.
+- `lib/muse_client.ts` — Muse Ember cloud client (OpenAI Responses API via `openai` SDK, `dangerouslyAllowBrowser`, `json_object` format): `classify`, `planOrganize`, `planChat`, `testConnection`.
 - `lib/analysis.ts` — deterministic audit: `analyzeTree`, `normalizeUrl`, `cleanUrlWithNoTracking`, `buildDuplicateInfo`, domain stats.
-- `lib/fallback.ts` — rule-based fallbacks for classify, organize, chat, and cleanup when offline.
+- `lib/fallback.ts` — rule-based fallbacks for classify, organize, and chat when offline.
 - `lib/excerpt.ts` — on-demand excerpt extractor run via `chrome.scripting` at capture time.
 - `lib/panel.ts` — shared DOM + `chrome.runtime.sendMessage` helpers for side panel and options.
 - `entrypoints/sidepanel/` — side-panel UI (`index.html`, `main.ts`, `style.css`): Browse hierarchy, Bookmark chat, Analyze & Cleanup, Organize + Verify, create-folder/delete dialogs, move picker, undo toast.

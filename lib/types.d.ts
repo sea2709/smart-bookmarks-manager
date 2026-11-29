@@ -193,7 +193,7 @@ interface FolderOption {
   path: string;
 }
 
-/* Audit / cleanup analysis types — deterministic scan plus AI cleanup planning. */
+/* Audit — deterministic scan of the bookmark tree. */
 interface AuditTotals {
   bookmarks: number;
   folders: number;
@@ -260,12 +260,6 @@ interface BookmarkAudit {
   bucket?: AuditBucket;
   hasTwoBuckets?: boolean;
 }
-interface CleanupPlanInput {
-  audit: BookmarkAudit;
-  folders: { id: string; title: string; path: string }[];
-  bookmarks: BookmarkSummary[];
-  userNote?: string;
-}
 interface AuditFolderInfo {
   id: string;
   title: string;
@@ -302,7 +296,6 @@ type PanelRequest =
       bucket?: AuditBucket;
     }
   | { type: 'APPLY_CHAT_PLAN'; plan: BookmarkChatPlan }
-  | { type: 'AI_CLEANUP_PREVIEW'; userNote?: string; bucket?: AuditBucket }
   | { type: 'RUN_AUDIT'; bucket?: AuditBucket };
 
 /* Background -> panel notification after capture/verify changes pending state. */
@@ -378,6 +371,5 @@ interface MuseClientInstance {
   classify(input: ClassifyInput, classifierPrompt: string): Promise<ClassifyResult>;
   planOrganize(input: PlanOrganizeInput): Promise<OrganizePlan>;
   planChat(input: PlanChatInput): Promise<BookmarkChatPlan>;
-  planCleanup(input: CleanupPlanInput): Promise<BookmarkChatPlan>;
   testConnection(): Promise<{ ok: true }>;
 }

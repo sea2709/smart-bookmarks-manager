@@ -223,7 +223,7 @@
         </div>
       </details>
 
-      <!-- Section 3: Analyze & Cleanup — findings & one-click cleanup with AI assist. -->
+      <!-- Section 3: Analyze & Cleanup — findings & direct cleanup. -->
       <details class="section" id="auditSection" open>
         <summary class="section-header">
           <span class="section-title">📊 Analyze & Cleanup</span>
@@ -232,8 +232,8 @@
         </summary>
         <div class="section-body audit-body">
           <p class="hint">
-            Scan duplicates, empty spots, stale links, and messy folders. Pick findings and preview
-            a safe cleanup plan before anything is applied.
+            Scan duplicates, empty spots, stale links, and messy folders. Review each finding and
+            clean it directly.
           </p>
           <div class="toolbar bucket-row audit-bucket-row">
             <div class="segmented" role="tablist" aria-label="Filter analysis by bucket">
@@ -274,9 +274,6 @@
           </div>
           <div class="row audit-controls">
             <button id="runAuditBtn" type="button">🔍 Run analysis</button>
-            <button id="aiCleanupBtn" type="button" class="btn-secondary">
-              ✨ Ask AI to suggest cleanup
-            </button>
             <span id="auditStatus" class="muted audit-status" aria-live="polite"></span>
           </div>
           <div id="auditEmpty" class="audit-empty">
@@ -330,31 +327,9 @@
               <span class="legend-dot manual"></span><span>🔒 manual only</span>
               <button id="auditExpandAll" type="button" class="toolbar-btn">Expand all</button>
               <button id="auditCollapseAll" type="button" class="toolbar-btn">Collapse all</button>
-              <button id="auditSelectAllBtn" type="button" class="toolbar-btn">
-                Select all safe
-              </button>
             </div>
           </div>
           <div id="auditFindings" class="audit-findings" hidden></div>
-          <div id="auditStickyBar" class="audit-sticky" hidden aria-live="polite">
-            <span id="auditStickyText" class="audit-sticky-text"></span>
-            <button id="auditStickyGenerate" type="button">Generate cleanup plan</button>
-            <button id="auditStickyJump" type="button" class="btn-secondary">
-              Jump to preview
-            </button>
-          </div>
-          <section id="auditCleanupCard" class="chat-pending" hidden aria-live="polite">
-            <h3 id="auditCleanupTitle">Cleanup preview — review before applying</h3>
-            <p id="auditCleanupSummary" class="muted"></p>
-            <ul id="auditCleanupList" class="chat-actions"></ul>
-            <div class="row">
-              <button id="auditApplyBtn" type="button">Apply cleanup</button>
-              <button id="auditDiscardBtn" type="button" class="btn-secondary">Discard</button>
-              <span id="auditBulkHint" class="muted audit-bulk-hint"></span>
-            </div>
-            <p id="auditApplyError" class="error" role="alert"></p>
-          </section>
-          <div id="auditAiNote" class="audit-ai-note" hidden></div>
           <p id="auditError" class="error" role="alert"></p>
         </div>
       </details>
