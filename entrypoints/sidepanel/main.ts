@@ -3325,10 +3325,6 @@ function appendStaleControls(body: HTMLElement, finding: AuditFinding): void {
         row.classList.toggle('is-excluded', !chk.checked);
         syncCounts();
       });
-      const rowIcon = document.createElement('span');
-      rowIcon.className = 'stale-row-icon';
-      rowIcon.textContent = '🕓';
-      rowIcon.setAttribute('aria-hidden', 'true');
       const main = document.createElement('div');
       main.className = 'empty-main stale-main';
       const titleRow = document.createElement('div');
@@ -3407,7 +3403,6 @@ function appendStaleControls(body: HTMLElement, finding: AuditFinding): void {
       acts.appendChild(locateBtn);
       acts.appendChild(delBtn);
       row.appendChild(chk);
-      row.appendChild(rowIcon);
       row.appendChild(main);
       row.appendChild(acts);
       row.addEventListener('click', (ev) => {
