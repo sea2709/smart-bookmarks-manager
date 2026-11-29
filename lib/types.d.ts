@@ -187,7 +187,6 @@ type AuditFindingKind =
   | 'untitled'
   | 'broken'
   | 'tracking'
-  | 'long_titles'
   | 'deep'
   | 'domains';
 type BrokenTier = 'unsafe' | 'device-only' | 'broken';

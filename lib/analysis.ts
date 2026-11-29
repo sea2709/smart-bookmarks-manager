@@ -402,8 +402,6 @@ export function analyzeTree(
   }[];
   // Tracking params.
   const tracking = bookmarks.filter((b) => hasTrackingParams(b.url || ''));
-  // Long titles.
-  const longTitles = bookmarks.filter((b) => (b.title || '').length > 90);
   // Deep nesting: folders with depth > 3 (depth counts from top).
   const deep = folders.filter((f) => f.depth > 3);
   // Totals
@@ -675,25 +673,6 @@ export function analyzeTree(
       count: tracking.length,
       items,
       sampleOps: ops.slice(0, 100),
-    });
-  }
-  // Long titles
-  if (longTitles.length) {
-    findings.push({
-      id: 'long_titles',
-      kind: 'long_titles',
-      title: 'Very long titles',
-      description: longTitles.length + ' >90 chars — truncate for scannability.',
-      severity: 'low',
-      count: longTitles.length,
-      items: longTitles.slice(0, 40).map((b) => ({
-        id: b.id,
-        title: b.title.slice(0, 110) + (b.title.length > 110 ? '…' : ''),
-        url: b.url,
-        path: b.folderPath,
-        extra: b.title.length + ' chars',
-      })),
-      sampleOps: [],
     });
   }
   // Deep
