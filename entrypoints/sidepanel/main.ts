@@ -26,7 +26,8 @@ const expandedFolders = new Set<string>();
 // Current filter text from treeSearch; empty means show all.
 let treeFilter = '';
 // Bucket filter for the two bookmark stores: all | account (synced) | device (local).
-let bucketFilter: 'all' | 'account' | 'device' = 'all';
+// Defaults to account (synced) so Browse opens scoped to the Google account bucket.
+let bucketFilter: 'all' | 'account' | 'device' = 'account';
 // Dragged bookmark id during HTML5 drag-and-drop (folder drag uses same field for folder id).
 let dragId: string | null = null;
 // Type of dragged node ('bookmark' | 'folder') so dragover/drop can validate.
@@ -51,7 +52,8 @@ let pendingChatPlan: BookmarkChatPlan | null = null;
 // True while a chat request is in flight; disables the send button to prevent doubles.
 let chatBusy = false;
 // Selected chat bucket: all | account (synced) | device (local) — scopes chat snapshot.
-let chatBucket: 'all' | 'account' | 'device' = 'all';
+// Defaults to account (synced) so chat opens scoped to the Google account bucket.
+let chatBucket: 'all' | 'account' | 'device' = 'account';
 // True when chat log is scrolled near bottom; auto-scroll only in this state.
 let chatNearBottom = true;
 // True when last chat plan came from offline fallback (shows offline badge).
@@ -70,7 +72,8 @@ const auditSelectedKinds = new Set<string>([
 // Previewed cleanup plan from local selections or AI; cleared after apply/discard.
 let pendingAuditPlan: BookmarkChatPlan | null = null;
 // Selected audit bucket: all | account (synced) | device (local) — scoped analysis.
-let auditBucket: 'all' | 'account' | 'device' = 'all';
+// Defaults to account (synced) so Analyze & Cleanup opens scoped to the Google account bucket.
+let auditBucket: 'all' | 'account' | 'device' = 'account';
 // True while audit or AI cleanup is running; disables buttons to prevent doubles.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 let auditBusy = false;
@@ -4289,6 +4292,8 @@ function bind(): void {
   segBtns.forEach((b: HTMLButtonElement) =>
     b.addEventListener('click', () => setBucket(b.dataset.filter as 'all' | 'account' | 'device')),
   );
+  // Sync browse bucket UI to the default (account) on first load.
+  setBucket(bucketFilter);
   // Audit bucket segmented control — scopes analysis to all/account/device.
   const auditSegBtns = Array.from(
     document.querySelectorAll<HTMLButtonElement>('#auditSection .seg-btn'),

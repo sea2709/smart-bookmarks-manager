@@ -43,20 +43,20 @@
             <div class="segmented" role="tablist" aria-label="Filter by bookmark bucket">
               <button
                 type="button"
-                class="seg-btn is-active"
+                class="seg-btn"
                 data-filter="all"
                 role="tab"
-                aria-selected="true"
+                aria-selected="false"
                 id="bucket-all"
               >
                 All
               </button>
               <button
                 type="button"
-                class="seg-btn"
+                class="seg-btn is-active"
                 data-filter="account"
                 role="tab"
-                aria-selected="false"
+                aria-selected="true"
                 id="bucket-account"
                 title="In my Google account (synced)"
               >
@@ -74,7 +74,7 @@
                 Device
               </button>
             </div>
-            <span class="bucket-hint muted" id="bucketHint">All — show both buckets</span>
+            <span class="bucket-hint muted" id="bucketHint">Account (synced)</span>
           </div>
           <div class="toolbar">
             <button id="expandAllBtn" type="button" class="toolbar-btn">Expand all</button>
@@ -120,20 +120,20 @@
             <div class="segmented" role="tablist" aria-label="Filter chat by bucket">
               <button
                 type="button"
-                class="seg-btn is-active"
+                class="seg-btn"
                 data-chat-bucket="all"
                 role="tab"
-                aria-selected="true"
+                aria-selected="false"
                 id="chat-bucket-all"
               >
                 All
               </button>
               <button
                 type="button"
-                class="seg-btn"
+                class="seg-btn is-active"
                 data-chat-bucket="account"
                 role="tab"
-                aria-selected="false"
+                aria-selected="true"
                 id="chat-bucket-account"
                 title="In my Google account (synced)"
               >
@@ -151,7 +151,7 @@
                 Device
               </button>
             </div>
-            <span class="bucket-hint muted" id="chatBucketHint">All — both buckets</span>
+            <span class="bucket-hint muted" id="chatBucketHint">Account (synced)</span>
             <span
               id="chatDuplicateBadge"
               class="dup-badge muted"
@@ -239,20 +239,20 @@
             <div class="segmented" role="tablist" aria-label="Filter analysis by bucket">
               <button
                 type="button"
-                class="seg-btn is-active"
+                class="seg-btn"
                 data-bucket="all"
                 role="tab"
-                aria-selected="true"
+                aria-selected="false"
                 id="audit-bucket-all"
               >
                 All
               </button>
               <button
                 type="button"
-                class="seg-btn"
+                class="seg-btn is-active"
                 data-bucket="account"
                 role="tab"
-                aria-selected="false"
+                aria-selected="true"
                 id="audit-bucket-account"
                 title="In my Google account (synced)"
               >
@@ -270,7 +270,7 @@
                 Device
               </button>
             </div>
-            <span class="bucket-hint muted" id="auditBucketHint">All — both buckets</span>
+            <span class="bucket-hint muted" id="auditBucketHint">Account (synced)</span>
           </div>
           <div class="row audit-controls">
             <button id="runAuditBtn" type="button">🔍 Run analysis</button>
