@@ -242,19 +242,12 @@ interface DomainStat {
   count: number;
   pct: number;
 }
-interface AuditSuggestionStep {
-  id: string;
-  title: string;
-  description: string;
-  severity: 'high' | 'medium' | 'low';
-}
 type AuditBucket = 'all' | 'account' | 'device';
 interface BookmarkAudit {
   scannedAt: number;
   totals: AuditTotals;
   findings: AuditFinding[];
   domains: DomainStat[];
-  suggestions: AuditSuggestionStep[];
   summary: string;
   bucket?: AuditBucket;
 }

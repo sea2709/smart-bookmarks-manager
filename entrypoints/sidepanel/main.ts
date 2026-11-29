@@ -2330,19 +2330,6 @@ function toggleFindingCollapsed(kind: string): void {
   if (lastAudit) renderFindings(lastAudit);
 }
 
-// Highlight and scroll to a finding by kind (used by suggestions and domains).
-function highlightFinding(kind: string): void {
-  auditCollapsed.delete(kind);
-  if (lastAudit) renderFindings(lastAudit);
-  requestAnimationFrame(() => {
-    const card = document.querySelector(`.finding[data-kind="${kind}"]`) as HTMLElement | null;
-    if (!card) return;
-    card.classList.add('is-highlighted');
-    setTimeout(() => card.classList.remove('is-highlighted'), 1800);
-    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  });
-}
-
 // Resolve bucket badge for a folder id via top-level occurrence order (first Account, second Device).
 // Used to disambiguate identical paths like "Bookmarks bar / Work" across buckets when bucket is All.
 function getBucketForFolderId(id: string): string {
@@ -4261,7 +4248,6 @@ function renderAuditEmpty(msg: string): void {
   }
   ($('auditHealth') as HTMLElement).hidden = true;
   ($('auditDomains') as HTMLElement).hidden = true;
-  ($('auditSuggestions') as HTMLElement).hidden = true;
   ($('auditFindings') as HTMLElement).hidden = true;
 }
 
@@ -4271,7 +4257,7 @@ function statTile(value: string, label: string): string {
   return '<div class="stat"><b>' + value + '</b><span>' + label + '</span></div>';
 }
 
-// Render the full audit result: summary, stats, domains, suggestions, findings.
+// Render the full audit result: summary, stats, domains, findings.
 function renderAudit(audit: BookmarkAudit): void {
   lastAudit = audit;
   hasAuditedOnce = true;
@@ -4297,9 +4283,7 @@ function renderAudit(audit: BookmarkAudit): void {
     }
     ($('auditHealth') as HTMLElement).hidden = true;
     ($('auditDomains') as HTMLElement).hidden = true;
-    ($('auditSuggestions') as HTMLElement).hidden = true;
     ($('auditFindings') as HTMLElement).hidden = true;
-    ($('auditFindingsToolbar') as HTMLElement).hidden = true;
     const hint = $('auditHint') as HTMLElement | null;
     if (hint) hint.textContent = 'Empty bucket';
     return;
@@ -4374,55 +4358,15 @@ function renderAudit(audit: BookmarkAudit): void {
   } else {
     domainsWrap.hidden = true;
   }
-  // Suggestions — clickable to select the linked finding and highlight it.
-  const suggWrap = $('auditSuggestions') as HTMLElement;
-  const suggList = $('auditSuggestionList') as HTMLElement;
-  suggList.innerHTML = '';
-  if (audit.suggestions && audit.suggestions.length) {
-    suggWrap.hidden = false;
-    audit.suggestions.forEach((s) => {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const b = document.createElement('b');
-      b.textContent = s.title;
-      const span = document.createElement('span');
-      span.textContent = s.description;
-      btn.appendChild(b);
-      btn.appendChild(span);
-      const map: Record<string, AuditFindingKind> = {
-        's-dup': 'duplicates',
-        's-empty': 'empty_folders',
-        's-dupfolder': 'duplicate_folders',
-        's-orphan': 'orphans',
-        's-broken': 'broken',
-        's-tracking': 'tracking',
-        's-stale': 'stale',
-      };
-      const kind = map[s.id];
-      if (kind) {
-        btn.title = 'Jump to ' + s.title;
-        btn.addEventListener('click', () => {
-          highlightFinding(kind);
-        });
-      }
-      li.appendChild(btn);
-      suggList.appendChild(li);
-    });
-  } else {
-    suggWrap.hidden = true;
-  }
   renderFindings(audit);
 }
 
 // Render findings list with per-item review checkboxes for direct cleanup.
-// Shows every finding from the audit; severity legend and expand/collapse live in the toolbar.
+// Shows every finding from the audit; each card collapses independently.
 function renderFindings(audit: BookmarkAudit): void {
   const wrap = $('auditFindings') as HTMLElement;
-  const toolbar = $('auditFindingsToolbar') as HTMLElement | null;
   wrap.innerHTML = '';
   if (!audit.findings || audit.findings.length === 0) {
-    if (toolbar) toolbar.hidden = true;
     wrap.hidden = false;
     const empty = document.createElement('div');
     empty.className = 'audit-empty';
@@ -4430,7 +4374,6 @@ function renderFindings(audit: BookmarkAudit): void {
     wrap.appendChild(empty);
     return;
   }
-  if (toolbar) toolbar.hidden = false;
   wrap.hidden = false;
   // Sorted by severity then count for scannability.
   const sorted = [...audit.findings].sort((a, b) => {
@@ -5136,19 +5079,6 @@ function bind(): void {
   // --- Analyze & Cleanup bindings ---
   const runAuditBtn = $('runAuditBtn') as HTMLButtonElement | null;
   if (runAuditBtn) runAuditBtn.addEventListener('click', handleRunAudit);
-  // Findings legend actions (expand/collapse all).
-  const expandAll = $('auditExpandAll') as HTMLButtonElement | null;
-  const collapseAll = $('auditCollapseAll') as HTMLButtonElement | null;
-  if (expandAll)
-    expandAll.addEventListener('click', () => {
-      auditCollapsed.clear();
-      if (lastAudit) renderFindings(lastAudit);
-    });
-  if (collapseAll)
-    collapseAll.addEventListener('click', () => {
-      (lastAudit?.findings || []).forEach((f) => auditCollapsed.add(f.kind));
-      if (lastAudit) renderFindings(lastAudit);
-    });
   // Segmented arrow-key navigation (a11y) for audit buckets.
   auditSegBtns.forEach((b, idx) => {
     b.addEventListener('keydown', (e: KeyboardEvent) => {

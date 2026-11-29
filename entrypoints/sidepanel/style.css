@@ -1241,15 +1241,13 @@ dialog::backdrop {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-.audit-domains,
-.audit-suggestions {
+.audit-domains {
   border: 1px solid #eef1f4;
   border-radius: 8px;
   padding: 8px 10px;
   background: #fff;
 }
-.audit-domains h4,
-.audit-suggestions h4 {
+.audit-domains h4 {
   margin: 0 0 6px;
   font-size: 12px;
   color: #202124;
@@ -1277,28 +1275,6 @@ dialog::backdrop {
   height: 100%;
   background: #1a73e8;
   border-radius: 999px;
-}
-.suggestion-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.suggestion-list li {
-  background: #f8fafe;
-  border: 1px solid #d2e3fc;
-  border-radius: 8px;
-  padding: 6px 8px;
-  font-size: 12px;
-}
-.suggestion-list b {
-  display: block;
-  font-size: 12px;
-}
-.suggestion-list span {
-  color: #202124;
 }
 .audit-findings {
   display: flex;
@@ -1387,40 +1363,6 @@ dialog::backdrop {
   color: #80868b;
 }
 
-.audit-findings-toolbar {
-  display: grid;
-  gap: 8px;
-}
-.audit-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  font-size: 11px;
-  color: #5f6368;
-}
-.legend-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #dadce0;
-  vertical-align: middle;
-}
-.legend-dot.high {
-  background: #b3261e;
-}
-.legend-dot.medium {
-  background: #b06000;
-}
-.legend-dot.low {
-  background: #1a73e8;
-}
-.legend-dot.manual {
-  background: transparent;
-  border: 1px dashed #80868b;
-}
-
 .finding.is-collapsed .finding-body {
   display: none;
 }
@@ -1465,16 +1407,6 @@ dialog::backdrop {
 }
 .domain-row button:hover {
   text-decoration: underline;
-}
-.suggestion-list li button {
-  all: unset;
-  cursor: pointer;
-  display: block;
-  width: 100%;
-  font: inherit;
-}
-.suggestion-list li button:hover b {
-  color: #1a73e8;
 }
 /* Empty-folder review list — per-folder rows with visible path/bucket/depth for scannable triage. */
 .empty-hint {

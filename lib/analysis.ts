@@ -810,67 +810,6 @@ export function analyzeTree(
   }
 
   const domains = buildDomainStats(bookmarks);
-  const suggestions: AuditSuggestionStep[] = [];
-  if (duplicateGroups.length)
-    suggestions.push({
-      id: 's-dup',
-      title: 'Remove duplicates first',
-      description:
-        'Deleting ' +
-        duplicateBookmarks +
-        ' duplicates is safest and frees the most space without losing meaning.',
-      severity: 'high',
-    });
-  if (emptyFolders.length)
-    suggestions.push({
-      id: 's-empty',
-      title: 'Delete empty folders',
-      description: emptyFolders.length + ' empty — remove to reduce clutter and sync churn.',
-      severity: 'medium',
-    });
-  if (duplicateFolderGroups.length)
-    suggestions.push({
-      id: 's-dupfolder',
-      title: 'Merge duplicate folders',
-      description:
-        'Consolidate same-name folders into one canonical per name, then delete the empty dup.',
-      severity: 'high',
-    });
-  if (orphanBookmarks.length)
-    suggestions.push({
-      id: 's-orphan',
-      title: 'File root bookmarks',
-      description: 'Move ' + orphanBookmarks.length + ' orphan(s) into Inbox or right category.',
-      severity: 'medium',
-    });
-  if (broken.length)
-    suggestions.push({
-      id: 's-broken',
-      title: 'Prune broken links',
-      description: broken.length + ' suspicious — delete or fix after spot-checking.',
-      severity: 'high',
-    });
-  if (tracking.length)
-    suggestions.push({
-      id: 's-tracking',
-      title: 'Clean tracking params',
-      description: tracking.length + ' URLs — strip utm/fbclid for shorter, shareable bookmarks.',
-      severity: 'low',
-    });
-  if (stale.length)
-    suggestions.push({
-      id: 's-stale',
-      title: 'Archive stale',
-      description: stale.length + ' older than 1yr — move to Archive or delete if not needed.',
-      severity: 'low',
-    });
-  if (!suggestions.length)
-    suggestions.push({
-      id: 's-clean',
-      title: 'Looks tidy',
-      description: 'No major issues. Keep capturing with shortcuts to stay sorted.',
-      severity: 'low',
-    });
 
   const bucketLabel = bucket === 'account' ? ' [account]' : bucket === 'device' ? ' [device]' : '';
   const summaryParts: string[] = [];
@@ -902,7 +841,6 @@ export function analyzeTree(
     },
     findings,
     domains,
-    suggestions,
     summary,
     bucket,
   };
