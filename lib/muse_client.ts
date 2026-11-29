@@ -124,12 +124,14 @@ export class MuseClient {
         const groupText = showGroups
           .map((g, idx) => {
             const copies = g.copies
-              .map(
-                (c, ci) =>
-                  `  * ${ci === 0 ? '(KEEP) ' : ''}id=${c.id} "${c.title}" — ${c.url} — folder: ${c.folderPath || '(root)'} — added ${fmtDate(c.dateAdded)}`,
-              )
+              .map((c, ci) => {
+                // Bucket tag disambiguates same-normalized-URL groups in 'all' mode.
+                const bTag = c.bucket ? ' [' + c.bucket + ']' : '';
+                return `  * ${ci === 0 ? '(KEEP) ' : ''}id=${c.id} "${c.title}" — ${c.url}${bTag} — folder: ${c.folderPath || '(root)'} — added ${fmtDate(c.dateAdded)}`;
+              })
               .join('\n');
-            return `${idx + 1}. Normalized: ${g.normalizedUrl} (${g.copies.length} copies):\n${copies}`;
+            const gTag = g.copies[0]?.bucket ? ' [' + g.copies[0].bucket + ']' : '';
+            return `${idx + 1}. Normalized: ${g.normalizedUrl}${gTag} (${g.copies.length} copies):\n${copies}`;
           })
           .join('\n');
         duplicateBlock =
@@ -145,14 +147,14 @@ export class MuseClient {
       '',
       'Bucket scope: ' + bucketLabel + '.',
       bucket === 'all'
-        ? 'You may reference both buckets; ids are unique across buckets but paths are prefixed by bucket implicitly via folder path. Do not page outside the provided folders list.'
+        ? 'You may reference both buckets; ids are unique across buckets. Duplicate checks are per-bucket: a URL or folder name appearing once in each bucket is NOT a duplicate. Do not page outside the provided folders list.'
         : 'Folders, bookmarks, and duplicate counts below are ALREADY filtered to this bucket only. Answer and propose actions only within this bucket; do not invent ids from the other bucket.',
       '',
-      'PRECOMPUTED DUPLICATES (source of truth — computed on FULL scoped tree via normalizeUrl; do not recount from sample below):',
+      'PRECOMPUTED DUPLICATES (source of truth — computed on FULL scoped tree via normalizeUrl; do not recount from sample below). Duplicates are per-bucket only; never compare across buckets:',
       duplicateBlock,
       '',
-      'Duplicate rules: normalizeUrl lowercases scheme/host, strips trailing slash, fragment (#...), and tracking params (utm_*, fbclid, gclid, msclkid, mc_cid, mc_eid, igshid), sorts remaining query. Copies are newest-first; first copy is the keeper.',
-      'If the user asks about duplicates / same URL / repeated bookmarks / "are there any duplicates?": answer ONLY from the DUPLICATES block, cite totalGroups/totalExtra, list each group normalizedUrl and each copy title + folderPath + date, name newest to keep. Do not invent ids. For a pure duplicate question leave actions empty. Only emit delete_bookmark ops when user explicitly says "clean/delete/remove duplicates" — then emit deletes for every copy except first (newest) per group.',
+      'Duplicate rules: normalizeUrl lowercases scheme/host, strips trailing slash, fragment (#...), and tracking params (utm_*, fbclid, gclid, msclkid, mc_cid, mc_eid, igshid), sorts remaining query. Copies are newest-first; first copy is the keeper. Grouping is per-bucket: same URL once in account and once in device is not a duplicate; same folder name in both buckets is not a duplicate folder. When bucket is all, each [account]/[device] group is independent — keep newest per group within its bucket.',
+      'If the user asks about duplicates / same URL / repeated bookmarks / "are there any duplicates?": answer ONLY from the DUPLICATES block, cite totalGroups/totalExtra, list each group normalizedUrl and each copy title + folderPath + date (plus bucket tag when present), name newest to keep. Do not invent ids. For a pure duplicate question leave actions empty. Only emit delete_bookmark ops when user explicitly says "clean/delete/remove duplicates" — then emit deletes for every copy except first (newest) per group, never across buckets.',
       '',
       'Folders (id, title, path) sample up to 300: ' +
         JSON.stringify((input.folders || []).slice(0, 300)),

@@ -1,5 +1,5 @@
 // Background bookmark helpers: chrome.bookmarks wrappers for folders, tree, and CRUD.
-import { buildDuplicateInfo } from '../../lib/analysis';
+import { buildBucketOf, buildDuplicateInfo } from '../../lib/analysis';
 
 export function listCategories(): Promise<Category[]> {
   return new Promise<Category[]>((resolve, reject) => {
@@ -244,12 +244,16 @@ export function updateBookmarkNode(
 
 // Snapshot the tree into the compact lists the chat model needs; keeps all Chrome fields on bookmarks.
 // Also computes authoritative duplicate groups on the full tree via normalizeUrl before truncation.
-export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
-  folders: { id: string; title: string; path: string }[];
+// Every entry is tagged with its bucket so duplicate grouping stays per-bucket even for 'all'.
+export function buildChatSnapshot(
+  tree: ChromeBookmarkNode[],
+  bucket: AuditBucket = 'all',
+): {
+  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo: DuplicateInfo;
 } {
-  const folders: { id: string; title: string; path: string }[] = [];
+  const folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[] = [];
   const bookmarks: BookmarkSummary[] = [];
   const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
@@ -260,7 +264,7 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
   const walk = (node: ChromeBookmarkNode, path: string): void => {
     if (isFolder(node) && node.id !== '0') {
       const next = path ? path + ' / ' + node.title : node.title;
-      folders.push({ id: node.id, title: node.title, path: next });
+      folders.push({ id: node.id, title: node.title, path: next, bucket: bucketOf.get(node.id) });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (n_type_isBookmark(node)) {
       const bm: BookmarkSummary = {
@@ -276,6 +280,8 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
         syncing: node.syncing,
         unmodifiable: node.unmodifiable,
       };
+      // Tag the bookmark so per-bucket duplicate grouping can scope it.
+      bm.bucket = bucketOf.get(node.id);
       bookmarks.push(bm);
       bookmarksWithPath.push({ ...bm, folderPath: path || '(root)' });
     } else {
@@ -284,8 +290,13 @@ export function buildChatSnapshot(tree: ChromeBookmarkNode[]): {
   };
   // Bookmark check used by walk(); separated so closures stay simple.
   const n_type_isBookmark = (n: ChromeBookmarkNode): boolean => !isFolder(n) && Boolean(n.url);
-  (tree || []).forEach((n) => walk(n, ''));
+  // chrome.bookmarks tree is already bucket-scoped; map ids to buckets for tagging.
+  const scopedTree = tree || [];
+  const bucketOf = buildBucketOf(scopedTree);
+  // Single-bucket scoped trees mislabel via split; force the requested bucket.
+  if (bucket !== 'all') bucketOf.forEach((_, id) => bucketOf.set(id, bucket));
+  scopedTree.forEach((n) => walk(n, ''));
   // chrome.bookmarks read above gives full list; duplicate detection uses full before slice.
-  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders);
+  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders, bucketOf);
   return { folders, bookmarks: bookmarks.slice(0, 300), duplicateInfo };
 }

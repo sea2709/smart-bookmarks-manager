@@ -130,12 +130,14 @@ function formatDuplicateAnswer(info: DuplicateInfo): string {
   const lines = show
     .map((g, i) => {
       const copies = g.copies
-        .map(
-          (c, ci) =>
-            `  * ${ci === 0 ? '(KEEP) ' : ''}"${c.title}" — ${c.url} — folder: ${c.folderPath || '(root)'} — added ${fmtDate(c.dateAdded)} (id=${c.id})`,
-        )
+        .map((c, ci) => {
+          // Bucket tag keeps same-URL per-bucket groups distinguishable.
+          const bTag = c.bucket ? ' [' + c.bucket + ']' : '';
+          return `  * ${ci === 0 ? '(KEEP) ' : ''}"${c.title}" — ${c.url}${bTag} — folder: ${c.folderPath || '(root)'} — added ${fmtDate(c.dateAdded)} (id=${c.id})`;
+        })
         .join('\n');
-      return `${i + 1}. ${g.normalizedUrl} (${g.copies.length} copies):\n${copies}`;
+      const gTag = g.copies[0]?.bucket ? ' [' + g.copies[0].bucket + ']' : '';
+      return `${i + 1}. ${g.normalizedUrl}${gTag} (${g.copies.length} copies):\n${copies}`;
     })
     .join('\n');
   let out =
@@ -143,13 +145,13 @@ function formatDuplicateAnswer(info: DuplicateInfo): string {
     lines;
   if (info.totalGroups > 10) out += `\n…(showing 10 of ${info.totalGroups} groups)`;
   out +=
-    '\nDuplicate detection uses normalizeUrl (trailing slash, fragment, and tracking params stripped).';
+    '\nDuplicate detection uses normalizeUrl (trailing slash, fragment, and tracking params stripped). Per-bucket only: same URL once in each bucket is not a duplicate.';
   return out;
 }
 
 // Answer a question from the live tree without any model call.
 function answerQuestion(
-  folders: { id: string; title: string; path: string }[],
+  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[],
   bookmarks: BookmarkSummary[],
   rawMsg: string,
   duplicateInfo?: DuplicateInfo,

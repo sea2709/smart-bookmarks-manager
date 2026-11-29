@@ -274,10 +274,27 @@ export function buildDuplicateInfo(
     const norm = normalizeUrl(copies[0].url);
     groups.push({ normalizedUrl: norm, copies });
   });
+  // Sort by bucket first so 'all' listings keep each bucket's groups together.
   groups.sort(
-    (a, b) => b.copies.length - a.copies.length || a.normalizedUrl.localeCompare(b.normalizedUrl),
+    (a, b) =>
+      (a.copies[0]?.bucket || '').localeCompare(b.copies[0]?.bucket || '') ||
+      b.copies.length - a.copies.length ||
+      a.normalizedUrl.localeCompare(b.normalizedUrl),
   );
   return { totalGroups: groups.length, totalExtra, groups };
+}
+
+// Build duplicate info straight from a tree, scoped per-bucket even for 'all'.
+export function buildDuplicateInfoByTree(
+  tree: ChromeBookmarkNode[],
+  bucket: AuditBucket = 'all',
+): DuplicateInfo {
+  const scoped = filterTreeByBucket(tree, bucket);
+  const bucketOf = buildBucketOf(scoped);
+  // Single-bucket scoped trees mislabel via split; force the requested bucket.
+  if (bucket !== 'all') bucketOf.forEach((_, id) => bucketOf.set(id, bucket));
+  const { folders, bookmarks } = flattenTree(scoped, bucketOf);
+  return buildDuplicateInfo(bookmarks, folders, bucketOf);
 }
 
 // True when URL has any tracking param (e.g. utm_*, fbclid) worth cleaning.
@@ -391,23 +408,30 @@ function buildDomainStats(bookmarks: { url?: string }[]): DomainStat[] {
 
 // Main audit: scan the tree and return totals, findings, and domain stats.
 // Bucket filters the tree to "In my Google account" vs "Only on this device" buckets.
+// Duplicate URLs and folder names are always checked per-bucket — never across buckets,
+// even when auditing 'all' (which audits each bucket then merges the findings).
 export function analyzeTree(
   tree: ChromeBookmarkNode[],
   now = Date.now(),
   bucket: AuditBucket = 'all',
 ): BookmarkAudit {
   const scoped = filterTreeByBucket(tree, bucket);
-  const { folders, bookmarks } = flattenTree(scoped);
+  const bucketOf = buildBucketOf(scoped);
+  // Single-bucket scoped trees mislabel via split; force the requested bucket.
+  if (bucket !== 'all') bucketOf.forEach((_, id) => bucketOf.set(id, bucket));
+  const { folders, bookmarks } = flattenTree(scoped, bucketOf);
   const byId = new Map<string, AuditFolderInfo>();
   folders.forEach((f) => byId.set(f.id, f));
-  // Duplicates: group by normalized URL.
+  // Duplicates: group by normalized URL per-bucket (bucket + URL key).
   const dupMap = new Map<string, (BookmarkSummary & { folderPath: string })[]>();
   bookmarks.forEach((b) => {
     const k = normalizeUrl(b.url || '');
     if (!k) return;
-    const arr = dupMap.get(k) || [];
+    // Bucket-scoped key: same URL in different buckets never forms a group.
+    const scopedKey = (b.bucket || '') + '\u0000' + k;
+    const arr = dupMap.get(scopedKey) || [];
     arr.push(b);
-    dupMap.set(k, arr);
+    dupMap.set(scopedKey, arr);
   });
   const duplicateGroups = Array.from(dupMap.values()).filter((g) => g.length > 1);
   const duplicateBookmarks = duplicateGroups.reduce((s, g) => s + g.length - 1, 0);
@@ -415,14 +439,16 @@ export function analyzeTree(
   const emptyFolders = [...folders]
     .filter((f) => f.childCount === 0)
     .sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
-  // Duplicate folder names (case-insensitive).
+  // Duplicate folder names (case-insensitive) per-bucket: reuse across buckets is not a dup.
   const folderByName = new Map<string, AuditFolderInfo[]>();
   folders.forEach((f) => {
     const k = f.title.trim().toLowerCase();
     if (!k) return;
-    const arr = folderByName.get(k) || [];
+    // Bucket-scoped key: canonical folder always lives in the same bucket as its dups.
+    const scopedKey = (f.bucket || '') + '\u0000' + k;
+    const arr = folderByName.get(scopedKey) || [];
     arr.push(f);
-    folderByName.set(k, arr);
+    folderByName.set(scopedKey, arr);
   });
   const duplicateFolderGroups = Array.from(folderByName.values()).filter((g) => g.length > 1);
   // Orphans: bookmarks sitting outside any folder (root level).
@@ -478,8 +504,11 @@ export function analyzeTree(
     else brokenTrulyBroken++;
   });
   const findings: AuditFinding[] = [];
+  // Prefix paths with [bucket] when auditing 'all' so same-named paths stay identifiable.
+  const bucketPrefix = (b?: 'account' | 'device'): string =>
+    bucket === 'all' && b ? '[' + b + '] ' : '';
   // Helper to build sample ops for safe fixes.
-  // Duplicates — keep newest, delete rest.
+  // Duplicates — keep newest, delete rest within the same bucket.
   if (duplicateGroups.length) {
     const items: AuditItem[] = [];
     const ops: ChatOp[] = [];
@@ -491,8 +520,9 @@ export function analyzeTree(
           id: dup.id,
           title: dup.title || keep.title || '(untitled)',
           url: dup.url,
-          path: dup.folderPath,
+          path: bucketPrefix(dup.bucket) + dup.folderPath,
           extra: 'dup of "' + (keep.title || keep.url || '') + '" — keep newest',
+          bucket: dup.bucket,
         });
         ops.push({ op: 'delete_bookmark', bookmarkId: dup.id });
       });
@@ -567,7 +597,7 @@ export function analyzeTree(
       sampleOps: [], // needs destination folder; UI will offer move to Inbox
     });
   }
-  // Duplicate folder names
+  // Duplicate folder names per-bucket — canonical and dup share a bucket.
   if (duplicateFolderGroups.length) {
     const items: AuditItem[] = [];
     const ops: ChatOp[] = [];
@@ -577,8 +607,9 @@ export function analyzeTree(
         items.push({
           id: dup.id,
           title: dup.title,
-          path: dup.path,
-          extra: 'merge into "' + canon.path + '"',
+          path: bucketPrefix(dup.bucket) + dup.path,
+          extra: 'merge into "' + bucketPrefix(canon.bucket) + canon.path + '"',
+          bucket: dup.bucket,
         });
       });
     });

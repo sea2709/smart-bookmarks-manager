@@ -3,6 +3,7 @@ import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
 import {
   analyzeTree,
+  buildBucketOf,
   buildDuplicateInfo,
   cleanUrlWithNoTracking,
   filterTreeByBucket,
@@ -1533,12 +1534,13 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
 
 // Build the compact folder/bookmark snapshot the chat model needs from the live tree; keeps all Chrome fields.
 // Scoped to the active chatBucket via filterTreeByBucket; duplicateInfo is precomputed on scoped full list before truncation.
+// Every entry is tagged with its bucket so duplicate grouping stays per-bucket even for 'all'.
 function buildChatSnapshot(): {
-  folders: { id: string; title: string; path: string }[];
+  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo: DuplicateInfo;
 } {
-  const folders: { id: string; title: string; path: string }[] = [];
+  const folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[] = [];
   const bookmarks: BookmarkSummary[] = [];
   const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
@@ -1549,7 +1551,7 @@ function buildChatSnapshot(): {
   const walk = (node: ChromeBookmarkNode, path: string): void => {
     if (isFolder(node) && node.id !== '0') {
       const next = path ? path + ' / ' + node.title : node.title;
-      folders.push({ id: node.id, title: node.title, path: next });
+      folders.push({ id: node.id, title: node.title, path: next, bucket: bucketOf.get(node.id) });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (!isFolder(node) && node.url) {
       const bm: BookmarkSummary = {
@@ -1565,6 +1567,8 @@ function buildChatSnapshot(): {
         syncing: node.syncing,
         unmodifiable: node.unmodifiable,
       };
+      // Tag the bookmark so per-bucket duplicate grouping can scope it.
+      bm.bucket = bucketOf.get(node.id);
       bookmarks.push(bm);
       bookmarksWithPath.push({ ...bm, folderPath: path || '(root)' });
     } else {
@@ -1572,8 +1576,12 @@ function buildChatSnapshot(): {
     }
   };
   const scoped = filterTreeByBucket(lastTree || [], chatBucket);
+  const bucketOf = buildBucketOf(scoped || []);
+  // Single-bucket scoped trees mislabel via split; force the requested bucket.
+  const forceBucket = chatBucket;
+  if (forceBucket !== 'all') bucketOf.forEach((_, id) => bucketOf.set(id, forceBucket));
   (scoped || []).forEach((n) => walk(n, ''));
-  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders);
+  const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders, bucketOf);
   return { folders, bookmarks: bookmarks.slice(0, 300), duplicateInfo };
 }
 
@@ -4266,8 +4274,9 @@ function runAuditFromTree(tree: ChromeBookmarkNode[]): void {
   if (err) err.textContent = '';
   setAuditBusy(true);
   try {
-    const scoped = filterTreeByBucket(tree, auditBucket);
-    const audit = analyzeTree(scoped, Date.now(), auditBucket);
+    // analyzeTree scopes internally; passing the full tree avoids double-scoping,
+    // which would mis-split an already-scoped single-bucket tree (device looks empty).
+    const audit = analyzeTree(tree, Date.now(), auditBucket);
     // Surface an explicit empty-bucket message when the device side is genuinely empty.
     if (audit.totals.bookmarks === 0 && auditBucket !== 'all') {
       const hint = $('auditStatus') as HTMLElement | null;

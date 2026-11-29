@@ -254,7 +254,7 @@ export function onMessage(
           const bucket: AuditBucket = (msg.bucket as AuditBucket) || 'all';
           // Scope chat to the selected bucket ("In my Google account" vs "Only on this device" vs all).
           const scopedTree = filterTreeByBucket(fullTree, bucket);
-          const snap = buildChatSnapshot(scopedTree);
+          const snap = buildChatSnapshot(scopedTree, bucket);
           const client = new MuseClient({
             apiKey: settings[K.apiKey],
             baseUrl: API_BASE_URL,
