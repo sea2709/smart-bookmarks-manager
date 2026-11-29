@@ -7,7 +7,6 @@ interface StorageKeys {
   readonly classifierPrompt: 'classifierPrompt';
   readonly pending: 'pendingVerification';
   readonly fallbackFolder: 'fallbackFolder';
-  readonly auditHistory: 'auditHistory';
 }
 
 /* One-level bookmark category as the classifier sees it (folder id + name). */
@@ -184,7 +183,6 @@ interface StoredSettings {
   classifierPrompt?: string;
   fallbackFolder?: string;
   pendingVerification?: PendingVerification | null;
-  auditHistory?: AuditHistoryEntry[];
 }
 
 /* Folder entry in the flattened hierarchy list used for Move-to dropdowns. */
@@ -195,7 +193,7 @@ interface FolderOption {
   path: string;
 }
 
-/* Audit / cleanup analysis types — deterministic health scan plus AI cleanup planning. */
+/* Audit / cleanup analysis types — deterministic scan plus AI cleanup planning. */
 interface AuditTotals {
   bookmarks: number;
   folders: number;
@@ -252,29 +250,14 @@ interface AuditSuggestionStep {
   severity: 'high' | 'medium' | 'low';
 }
 type AuditBucket = 'all' | 'account' | 'device';
-interface AuditHealthBreakdown {
-  label: string;
-  deduction: number;
-}
-interface AuditHistoryEntry {
-  scannedAt: number;
-  healthScore: number;
-  grade: string;
-  bucket: AuditBucket;
-  bookmarks: number;
-  folders: number;
-}
 interface BookmarkAudit {
   scannedAt: number;
   totals: AuditTotals;
-  healthScore: number;
-  grade: 'Excellent' | 'Good' | 'Fair' | 'Needs work';
   findings: AuditFinding[];
   domains: DomainStat[];
   suggestions: AuditSuggestionStep[];
   summary: string;
   bucket?: AuditBucket;
-  breakdown?: AuditHealthBreakdown[];
   hasTwoBuckets?: boolean;
 }
 interface CleanupPlanInput {

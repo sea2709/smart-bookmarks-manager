@@ -1,6 +1,6 @@
 # Smart Bookmarks
 
-Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks, organize by prompt, and audit health — all from the side panel, with rule-based fallback when offline.
+Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks, organize by prompt, and audit — all from the side panel, with rule-based fallback when offline.
 
 ## Load unpacked
 
@@ -32,9 +32,8 @@ The side panel has four sections, plus a global shortcut:
 
 ### 3. 📊 Analyze & Cleanup
 
-Deterministic health scan of the live bookmark tree (no model needed), plus optional AI cleanup planning.
+Deterministic scan of the live bookmark tree (no model needed), plus optional AI cleanup planning.
 
-- **Health score:** 0–100 with grade (`Excellent` / `Good` / `Fair` / `Needs work`) and an expandable breakdown of deductions by category.
 - **Totals:** bookmarks, folders, empty folders, duplicate groups, orphans (root-level), avg per folder, max depth, oldest/newest added.
 - **Findings:**
   - Duplicate URLs (normalized, keep newest)
@@ -43,14 +42,14 @@ Deterministic health scan of the live bookmark tree (no model needed), plus opti
   - Duplicate folder names (merge into canonical: move children then delete)
   - Stale (1yr+ untouched, 2yr+ flagged)
   - Untitled / generic titles
-  - Broken / risky URLs triaged into three tiers: `unsafe` (`javascript:`/`data:`), `device-only` (`chrome://`, `file://`, `localhost`, non-http), `broken` (unparsable/missing host) — weighted in health scoring
+  - Broken / risky URLs triaged into three tiers: `unsafe` (`javascript:`/`data:`), `device-only` (`chrome://`, `file://`, `localhost`, non-http), `broken` (unparsable/missing host)
   - Tracking params (cleaned to `newUrl`)
   - Long titles (>90 chars)
   - Deep nesting (depth > 3)
   - Top domains (top 8 with %)
 - **Suggested next steps** ordered list from findings.
-- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean), global sticky bar with projected health after cleanup (`projectHealthAfterCleanup`), and bucket compare.
-- **Cleanup:** per-section local apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) and **AI cleanup** (`Ask AI to suggest cleanup`) that turns the audit into a previewable `BookmarkChatPlan`. Both go through the same preview → apply → undo flow. Audit history is stored in `chrome.storage.local` with a sparkline.
+- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean), global sticky bar, and bucket compare.
+- **Cleanup:** per-section local apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) and **AI cleanup** (`Ask AI to suggest cleanup`) that turns the audit into a previewable `BookmarkChatPlan`. Both go through the same preview → apply → undo flow.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 
 ### 4. ✨ Organize
@@ -83,7 +82,7 @@ From `wxt.config.ts` (MV3):
 ## Data model & sync
 
 - Categories are native Chrome bookmark folders (classifier sees one level; Browse shows the full nested tree). No virtual tree — bookmarks stay in Chrome's hierarchy and sync via Chrome account.
-- `chrome.storage.local` keys: `apiKey`, `classifierPrompt`, `pendingVerification` (verify ticket), `fallbackFolder` (`Inbox`), `auditHistory`.
+- `chrome.storage.local` keys: `apiKey`, `classifierPrompt`, `pendingVerification` (verify ticket), `fallbackFolder` (`Inbox`).
 - Bucket split heuristically divides Chrome's merged top-level nodes into Account vs Device by title occurrence; `Mobile bookmarks` is hidden.
 
 ## Fallback behavior
@@ -131,7 +130,7 @@ Run `npm run typecheck && npm run lint && npm run format:check` before submittin
 - `lib/types.d.ts` — shared types for storage, classification, audit, chat, and messaging (type-only).
 - `lib/defaults.ts` — storage keys, build-time API base URL/model, fallback folder, default classifier prompt.
 - `lib/muse_client.ts` — Muse Ember cloud client (OpenAI Responses API via `openai` SDK, `dangerouslyAllowBrowser`, `json_object` format): `classify`, `planOrganize`, `planChat`, `planCleanup`, `testConnection`.
-- `lib/analysis.ts` — deterministic audit: `analyzeTree`, `normalizeUrl`, `cleanUrlWithNoTracking`, `buildDuplicateInfo`, health scoring, projected health, domain stats.
+- `lib/analysis.ts` — deterministic audit: `analyzeTree`, `normalizeUrl`, `cleanUrlWithNoTracking`, `buildDuplicateInfo`, domain stats.
 - `lib/fallback.ts` — rule-based fallbacks for classify, organize, chat, and cleanup when offline.
 - `lib/excerpt.ts` — on-demand excerpt extractor run via `chrome.scripting` at capture time.
 - `lib/panel.ts` — shared DOM + `chrome.runtime.sendMessage` helpers for side panel and options.

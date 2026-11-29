@@ -266,7 +266,6 @@ export class MuseClient {
     const audit = input.audit as BookmarkAudit;
     const summary = audit
       ? [
-          ' Health ' + audit.healthScore + '/100 (' + audit.grade + ')',
           ' Totals ' + JSON.stringify(audit.totals),
           ' Summary ' + audit.summary,
           ' Findings ' +

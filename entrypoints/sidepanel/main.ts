@@ -6,7 +6,6 @@ import {
   buildDuplicateInfo,
   buildRuleCleanupPlan,
   filterTreeByBucket,
-  projectHealthAfterCleanup,
 } from '../../lib/analysis';
 import { planChatFallback, planCleanupFallback } from '../../lib/fallback';
 import { $, send } from '../../lib/panel';
@@ -59,7 +58,7 @@ let chatNearBottom = true;
 // True when last chat plan came from offline fallback (shows offline badge).
 let chatOffline = false;
 // --- Analyze & Cleanup state ---
-// Latest audit result from analyzeTree; drives health ring and findings list.
+// Latest audit result from analyzeTree; drives summary and findings list.
 let lastAudit: BookmarkAudit | null = null;
 // Findings user checked to include in the next local cleanup preview.
 // Broken is intentionally not pre-checked — unsafe links require explicit opt-in to avoid accidental loss.
@@ -79,11 +78,9 @@ let auditBucket: 'all' | 'account' | 'device' = 'account';
 let auditBusy = false;
 // True after first audit completes; controls empty-state vs results.
 let hasAuditedOnce = false;
-// Findings filter text, collapsed findings, and persisted history.
+// Findings filter text and collapsed findings.
 let auditFindingsFilter = '';
 const auditCollapsed = new Set<string>();
-let auditHistoryCache: AuditHistoryEntry[] = [];
-const AUDIT_HISTORY_KEY = 'auditHistory';
 // Empty-folder review state: per-folder exclusions and collapsed list.
 const emptyFolderExcluded = new Set<string>();
 let emptyFolderExpanded = false;
@@ -2127,15 +2124,7 @@ function applyPendingChatPlan(): void {
     });
 }
 
-/* ---------- Analyze & Cleanup — health audit, findings, cleanup plan ---------- */
-
-// Color for the health ring; red->amber->green based on score.
-function healthColor(score: number): string {
-  if (score >= 85) return '#188038';
-  if (score >= 70) return '#1a73e8';
-  if (score >= 45) return '#b06000';
-  return '#b3261e';
-}
+/* ---------- Analyze & Cleanup — audit, findings, cleanup plan ---------- */
 
 // Format a timestamp for stats (e.g. "Nov 2024").
 function formatDate(ts: number | null): string {
@@ -2167,119 +2156,6 @@ function setAuditBusy(busy: boolean): void {
   if (status && busy) status.textContent = 'Scanning bookmark tree…';
 }
 
-// Persist audit history (last 10) for sparkline and delta.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function loadAuditHistory(): AuditHistoryEntry[] {
-  return auditHistoryCache || [];
-}
-
-// Save current audit to history; chrome.storage.local persists across sessions.
-function saveAuditHistory(audit: BookmarkAudit): void {
-  const entry: AuditHistoryEntry = {
-    scannedAt: audit.scannedAt,
-    healthScore: audit.healthScore,
-    grade: audit.grade,
-    bucket: (audit.bucket as AuditBucket) || auditBucket,
-    bookmarks: audit.totals.bookmarks,
-    folders: audit.totals.folders,
-  };
-  auditHistoryCache = [...auditHistoryCache, entry].slice(-10);
-  try {
-    // chrome.storage.local writes history for sparkline; no sync.
-    chrome.storage.local
-      .set({ [AUDIT_HISTORY_KEY]: auditHistoryCache } as Record<string, unknown>)
-      .catch(() => {});
-  } catch {
-    /* ignore storage failures */
-  }
-}
-
-// Build a tiny inline SVG sparkline for health history (aria-hidden + label).
-function renderSparkline(): void {
-  const wrap = $('auditHistorySpark') as HTMLElement | null;
-  if (!wrap) return;
-  const hist = auditHistoryCache.filter((h) => h.bucket === auditBucket || auditBucket === 'all');
-  if (hist.length < 2) {
-    wrap.hidden = true;
-    return;
-  }
-  wrap.hidden = false;
-  wrap.innerHTML = '';
-  const scores = hist.map((h) => h.healthScore);
-  const min = Math.min(...scores, 0);
-  const max = Math.max(...scores, 100);
-  const w = 120;
-  const h = 28;
-  const pad = 4;
-  const xStep = scores.length === 1 ? 0 : (w - pad * 2) / (scores.length - 1);
-  const points = scores
-    .map((s, i) => {
-      const x = pad + i * xStep;
-      const y = pad + (1 - (s - min) / (max - min || 1)) * (h - pad * 2);
-      return x.toFixed(1) + ',' + y.toFixed(1);
-    })
-    .join(' ');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.setAttribute('width', String(w));
-  svg.setAttribute('height', String(h));
-  svg.setAttribute('aria-label', 'Health history ' + scores.join(', '));
-  const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  poly.setAttribute('points', points);
-  poly.setAttribute('fill', 'none');
-  poly.setAttribute('stroke', '#1a73e8');
-  poly.setAttribute('stroke-width', '1.5');
-  svg.appendChild(poly);
-  const label = document.createElement('span');
-  label.className = 'spark-label';
-  label.textContent =
-    scores[0] +
-    ' → ' +
-    scores[scores.length - 1] +
-    ' (' +
-    (scores[scores.length - 1] - scores[0] >= 0 ? '+' : '') +
-    (scores[scores.length - 1] - scores[0]) +
-    ')';
-  const svgWrap = document.createElement('div');
-  svgWrap.className = 'sparkline';
-  svgWrap.appendChild(svg);
-  wrap.appendChild(svgWrap);
-  wrap.appendChild(label);
-}
-
-// Render health breakdown rows (deductions) with title tooltip.
-function renderBreakdown(audit: BookmarkAudit): void {
-  const wrap = $('healthBreakdown') as HTMLElement | null;
-  const list = $('breakdownList') as HTMLElement | null;
-  if (!wrap || !list) return;
-  const ring = $('healthRing') as HTMLElement | null;
-  if (ring) {
-    const parts = (audit.breakdown || []).map((b) => b.label + ' -' + b.deduction);
-    ring.title = parts.length
-      ? 'Deductions: ' + parts.join(', ')
-      : 'No deductions — perfect health';
-    ring.setAttribute('aria-label', 'Health ' + audit.healthScore + ' out of 100, ' + audit.grade);
-  }
-  if (!audit.breakdown || audit.breakdown.length === 0) {
-    wrap.hidden = false;
-    list.innerHTML = '<div class="muted">No deductions — all checks pass.</div>';
-    return;
-  }
-  wrap.hidden = false;
-  list.innerHTML = '';
-  audit.breakdown.forEach((b) => {
-    const row = document.createElement('div');
-    row.className = 'breakdown-row';
-    const l = document.createElement('span');
-    l.textContent = b.label;
-    const v = document.createElement('b');
-    v.textContent = '-' + b.deduction;
-    row.appendChild(l);
-    row.appendChild(v);
-    list.appendChild(row);
-  });
-}
-
 // Render account vs device compare when bucket is "all" and two buckets exist.
 function renderBucketCompare(audit: BookmarkAudit, tree: ChromeBookmarkNode[]): void {
   const wrap = $('auditCompare') as HTMLElement | null;
@@ -2303,7 +2179,7 @@ function renderBucketCompare(audit: BookmarkAudit, tree: ChromeBookmarkNode[]): 
     const card = document.createElement('div');
     card.className = 'compare-card';
     const h = document.createElement('h5');
-    h.textContent = label + ' — ' + a.healthScore + '/100 (' + a.grade + ')';
+    h.textContent = label;
     card.appendChild(h);
     const rows: Array<[string, string]> = [
       ['bookmarks', String(a.totals.bookmarks)],
@@ -3573,7 +3449,7 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
   renderGrouped();
 }
 
-// Render a healthy empty state when no tree is available.
+// Render an empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
   const empty = $('auditEmpty') as HTMLElement | null;
@@ -3587,39 +3463,21 @@ function renderAuditEmpty(msg: string): void {
   ($('auditFindings') as HTMLElement).hidden = true;
 }
 
-// Build one stat tile for the health card.
+// Build one stat tile for the audit card.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function statTile(value: string, label: string): string {
   return '<div class="stat"><b>' + value + '</b><span>' + label + '</span></div>';
 }
 
-// Render the full audit result: health ring, stats, domains, suggestions, findings.
+// Render the full audit result: summary, stats, domains, suggestions, findings.
 function renderAudit(audit: BookmarkAudit): void {
   lastAudit = audit;
   hasAuditedOnce = true;
   brokenSeededFor.clear();
   setAuditBusy(false);
-  // Persist history for sparkline; load first if cache empty.
-  try {
-    chrome.storage.local
-      .get(AUDIT_HISTORY_KEY)
-      .then((r) => {
-        const prev = Array.isArray(r[AUDIT_HISTORY_KEY]) ? r[AUDIT_HISTORY_KEY] : [];
-        auditHistoryCache = prev.slice(-9);
-        saveAuditHistory(audit);
-        renderSparkline();
-      })
-      .catch(() => {
-        saveAuditHistory(audit);
-        renderSparkline();
-      });
-  } catch {
-    saveAuditHistory(audit);
-    renderSparkline();
-  }
 
   const treeForCompare = lastTree.length ? lastTree : [];
-  // Empty bucket: show helpful empty state with switch CTA, hide health.
+  // Empty bucket: show helpful empty state with switch CTA, hide summary.
   if (audit.totals.bookmarks === 0 && auditBucket !== 'all') {
     ($('auditEmpty') as HTMLElement).hidden = false;
     const emptyText = $('auditEmptyText') as HTMLElement | null;
@@ -3651,18 +3509,8 @@ function renderAudit(audit: BookmarkAudit): void {
     ($('auditEmpty') as HTMLElement).hidden = true;
   }
   ($('auditEmpty') as HTMLElement).hidden = true;
-  const health = $('auditHealth') as HTMLElement;
-  health.hidden = false;
-  const ring = $('healthRing') as HTMLElement;
-  const scoreEl = $('healthScore') as HTMLElement;
-  const gradeEl = $('healthGrade') as HTMLElement;
-  const color = healthColor(audit.healthScore);
-  ring.style.setProperty('--hv', String(audit.healthScore));
-  ring.style.setProperty('--hc', color);
-  scoreEl.textContent = String(audit.healthScore);
-  gradeEl.textContent = audit.grade;
-  ring.setAttribute('aria-label', 'Health ' + audit.healthScore + ' out of 100, ' + audit.grade);
-  renderBreakdown(audit);
+  const summaryCard = $('auditHealth') as HTMLElement;
+  summaryCard.hidden = false;
   ($('auditSummary') as HTMLElement).textContent = audit.summary;
   const stats = $('auditStats') as HTMLElement;
   const worstKind = (audit.findings || []).slice().sort((a, b) => {
@@ -3681,7 +3529,8 @@ function renderAudit(audit: BookmarkAudit): void {
     mkStat(String(audit.totals.emptyFolders), 'empty folders', 'empty_folders') +
     mkStat(formatDate(audit.totals.oldestAdded), 'oldest', '');
   const hint = $('auditHint') as HTMLElement | null;
-  if (hint) hint.textContent = audit.healthScore + '/100 · ' + audit.grade;
+  if (hint)
+    hint.textContent = audit.totals.bookmarks + ' bookmarks · ' + audit.totals.folders + ' folders';
   const status = $('auditStatus') as HTMLElement | null;
   if (status)
     status.textContent =
@@ -4040,8 +3889,6 @@ function hideAuditCleanupPlan(): void {
   if (summary) summary.textContent = '';
   const title = $('auditCleanupTitle') as HTMLElement | null;
   if (title) title.textContent = 'Cleanup preview — review before applying';
-  const proj = $('auditProjected') as HTMLElement | null;
-  if (proj) proj.textContent = '';
   const bulk = $('auditBulkHint') as HTMLElement | null;
   if (bulk) bulk.textContent = '';
   pendingAuditPlan = null;
@@ -4057,13 +3904,12 @@ function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
   const list = $('auditCleanupList') as HTMLElement | null;
   const summary = $('auditCleanupSummary') as HTMLElement | null;
   const title = $('auditCleanupTitle') as HTMLElement | null;
-  const proj = $('auditProjected') as HTMLElement | null;
   const bulk = $('auditBulkHint') as HTMLElement | null;
   const applyBtn = $('auditApplyBtn') as HTMLButtonElement | null;
   if (!card || !list) return;
   list.innerHTML = '';
   if (summary) summary.textContent = plan.answer || 'Review the actions below.';
-  // Dynamic title counts + projected health.
+  // Dynamic title counts.
   const delCount = (plan.actions || []).filter(
     (a) => a.op === 'delete_bookmark' || a.op === 'delete_folder',
   ).length;
@@ -4086,16 +3932,6 @@ function showAuditCleanupPlan(plan: BookmarkChatPlan): void {
     title.textContent = totalOps
       ? 'Cleanup preview — ' + parts.join(', ') + ' (' + totalOps + ' ops)'
       : 'Cleanup preview — review before applying';
-  }
-  if (proj && lastAudit) {
-    const p = projectHealthAfterCleanup(lastAudit, auditSelectedKinds);
-    proj.textContent =
-      'Projected health after cleanup: ' +
-      p.score +
-      '/100 (' +
-      p.grade +
-      ')' +
-      (p.delta ? ' (+' + p.delta + ')' : '');
   }
   if (bulk) {
     bulk.textContent =
@@ -4971,16 +4807,6 @@ function bind(): void {
       const note = $('auditAiNote') as HTMLElement | null;
       if (note) note.hidden = true;
     });
-  // Health explainer toggle.
-  const healthInfo = $('healthInfoBtn') as HTMLButtonElement | null;
-  const breakdown = $('healthBreakdown') as HTMLDetailsElement | null;
-  if (healthInfo && breakdown) {
-    healthInfo.addEventListener('click', () => {
-      const isOpen = breakdown.open;
-      breakdown.open = !isOpen;
-      healthInfo.setAttribute('aria-expanded', String(!isOpen));
-    });
-  }
   // Findings filter + legend actions.
   const findingsSearch = $('auditFindingsSearch') as HTMLInputElement | null;
   const clearFindings = $('clearAuditFindingsSearch') as HTMLButtonElement | null;
@@ -5058,21 +4884,6 @@ function bind(): void {
       }
     });
   });
-  // Seed audit history for sparkline on first load.
-  try {
-    chrome.storage.local
-      .get(AUDIT_HISTORY_KEY)
-      .then((r) => {
-        const h = Array.isArray(r[AUDIT_HISTORY_KEY]) ? r[AUDIT_HISTORY_KEY] : [];
-        auditHistoryCache = h.slice(-10);
-        renderSparkline();
-      })
-      .catch(() => {
-        // ignore missing history
-      });
-  } catch {
-    // ignore storage read failures
-  }
 
   // Toast close.
   const toastClose = $('toastCloseBtn') as HTMLButtonElement | null;

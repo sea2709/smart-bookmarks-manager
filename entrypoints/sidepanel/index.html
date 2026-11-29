@@ -223,7 +223,7 @@
         </div>
       </details>
 
-      <!-- Section 3: Analyze & Cleanup — health score, findings, one-click cleanup with AI assist. -->
+      <!-- Section 3: Analyze & Cleanup — findings & one-click cleanup with AI assist. -->
       <details class="section" id="auditSection" open>
         <summary class="section-header">
           <span class="section-title">📊 Analyze & Cleanup</span>
@@ -280,40 +280,15 @@
             <span id="auditStatus" class="muted audit-status" aria-live="polite"></span>
           </div>
           <div id="auditEmpty" class="audit-empty">
-            <p id="auditEmptyText">Run an analysis to see health, findings, and domain insights.</p>
+            <p id="auditEmptyText">Run an analysis to see findings and domain insights.</p>
             <div id="auditEmptyAction" class="audit-empty-action" hidden>
               <button id="auditEmptySwitch" type="button" class="toolbar-btn"></button>
             </div>
           </div>
           <div id="auditHealth" class="audit-health" hidden>
-            <div
-              class="health-ring"
-              id="healthRing"
-              role="img"
-              aria-label="Health score 0 out of 100, Excellent"
-              title=""
-            >
-              <span class="health-score" id="healthScore">—</span>
-              <span class="health-label" id="healthGrade">Not scanned</span>
-              <button
-                type="button"
-                class="health-info-btn"
-                id="healthInfoBtn"
-                aria-label="How is health calculated"
-                aria-expanded="false"
-                aria-controls="healthBreakdown"
-              >
-                ⓘ
-              </button>
-            </div>
             <div class="health-summary">
               <p id="auditSummary" class="audit-summary"></p>
               <div id="auditStats" class="audit-stats"></div>
-              <div id="auditHistorySpark" class="audit-history" hidden></div>
-              <details id="healthBreakdown" class="health-breakdown" hidden>
-                <summary>How health is calculated</summary>
-                <div id="breakdownList" class="breakdown-list"></div>
-              </details>
             </div>
           </div>
           <div id="auditCompare" class="audit-compare" hidden></div>
@@ -371,7 +346,6 @@
           <section id="auditCleanupCard" class="chat-pending" hidden aria-live="polite">
             <h3 id="auditCleanupTitle">Cleanup preview — review before applying</h3>
             <p id="auditCleanupSummary" class="muted"></p>
-            <p id="auditProjected" class="audit-projected muted"></p>
             <ul id="auditCleanupList" class="chat-actions"></ul>
             <div class="row">
               <button id="auditApplyBtn" type="button">Apply cleanup</button>

@@ -1,4 +1,4 @@
-// Bookmark health audit and cleanup planning.
+// Bookmark audit and cleanup planning.
 // Pure, deterministic scan of the Chrome bookmark tree — no Chrome API calls,
 // so the side panel can run it instantly on the already-loaded tree and the
 // background can reuse the same logic for AI cleanup context.
@@ -250,7 +250,7 @@ function hasTrackingParams(url: string): boolean {
 // Tier for broken-link triage: unsafe (javascript:/data:), device-only (chrome/file/localhost), or likely broken.
 type BrokenTier = 'unsafe' | 'device-only' | 'broken';
 
-// Map a brokenReason string to a triage tier for UI grouping and weighted health scoring.
+// Map a brokenReason string to a triage tier for UI grouping.
 // Unsafe is security-sensitive, device-only is intentional-but-non-portable, broken is truly non-resolving.
 function brokenTierFromReason(reason: string | null | undefined): BrokenTier {
   const r = String(reason || '').toLowerCase();
@@ -327,123 +327,6 @@ function ageLabel(ts: number | undefined, now: number): string {
   return 'added ' + y + 'yr ago';
 }
 
-// Compute health score (0..100) and friendly grade from issue counts.
-function scoreHealth(counts: {
-  duplicateBookmarks: number;
-  emptyFolders: number;
-  orphans: number;
-  duplicateFolderGroups: number;
-  broken: number;
-  brokenUnsafe?: number;
-  brokenDeviceOnly?: number;
-  brokenTrulyBroken?: number;
-  untitled: number;
-  tracking: number;
-  stale: number;
-  deep: number;
-}): { score: number; grade: BookmarkAudit['grade']; breakdown: AuditHealthBreakdown[] } {
-  const breakdown: AuditHealthBreakdown[] = [];
-  let score = 100;
-  const dDup = Math.min(20, counts.duplicateBookmarks * 2);
-  const dEmpty = Math.min(10, counts.emptyFolders * 1);
-  const dOrphan = Math.min(10, counts.orphans * 1);
-  const dDupFolder = Math.min(15, counts.duplicateFolderGroups * 3);
-  // Broken health is weighted by tier — unsafe > truly broken > device-only — so it feels proportionate.
-  const unsafeCount = counts.brokenUnsafe ?? 0;
-  const deviceOnlyCount = counts.brokenDeviceOnly ?? 0;
-  const trueBrokenCount =
-    counts.brokenTrulyBroken ?? Math.max(0, counts.broken - unsafeCount - deviceOnlyCount);
-  const dBroken = Math.min(15, unsafeCount * 5 + trueBrokenCount * 3 + deviceOnlyCount * 1);
-  const dUntitled = Math.min(15, counts.untitled * 2);
-  const dTracking = Math.min(5, counts.tracking * 0.5);
-  const dStale = Math.min(10, counts.stale * 0.3);
-  const dDeep = Math.min(5, counts.deep * 1);
-  if (dDup)
-    breakdown.push({ label: 'Duplicates (' + counts.duplicateBookmarks + ')', deduction: dDup });
-  if (dEmpty)
-    breakdown.push({ label: 'Empty folders (' + counts.emptyFolders + ')', deduction: dEmpty });
-  if (dOrphan)
-    breakdown.push({ label: 'Root orphans (' + counts.orphans + ')', deduction: dOrphan });
-  if (dDupFolder)
-    breakdown.push({
-      label: 'Duplicate folders (' + counts.duplicateFolderGroups + ')',
-      deduction: dDupFolder,
-    });
-  if (dBroken) {
-    const parts: string[] = [];
-    if (unsafeCount) parts.push(unsafeCount + ' unsafe');
-    if (trueBrokenCount) parts.push(trueBrokenCount + ' broken');
-    if (deviceOnlyCount) parts.push(deviceOnlyCount + ' device-only');
-    const label = parts.length
-      ? 'Broken (' + parts.join(', ') + ')'
-      : 'Broken (' + counts.broken + ')';
-    breakdown.push({ label, deduction: dBroken });
-  }
-  if (dUntitled)
-    breakdown.push({ label: 'Untitled (' + counts.untitled + ')', deduction: dUntitled });
-  if (dTracking)
-    breakdown.push({ label: 'Tracking (' + counts.tracking + ')', deduction: dTracking });
-  if (dStale) breakdown.push({ label: 'Stale (' + counts.stale + ')', deduction: dStale });
-  if (dDeep) breakdown.push({ label: 'Deep nesting (' + counts.deep + ')', deduction: dDeep });
-  score -= dDup + dEmpty + dOrphan + dDupFolder + dBroken + dUntitled + dTracking + dStale + dDeep;
-  score = Math.max(0, Math.min(100, Math.round(score)));
-  let grade: BookmarkAudit['grade'] = 'Excellent';
-  if (score >= 85) grade = 'Excellent';
-  else if (score >= 70) grade = 'Good';
-  else if (score >= 45) grade = 'Fair';
-  else grade = 'Needs work';
-  return { score, grade, breakdown };
-}
-
-// Estimate health after applying selected findings (reverses their deductions).
-export function projectHealthAfterCleanup(
-  audit: BookmarkAudit,
-  selectedKinds: Set<string> | string[],
-): { score: number; grade: BookmarkAudit['grade']; delta: number } {
-  const selected = Array.isArray(selectedKinds) ? new Set(selectedKinds) : selectedKinds;
-  const findings = (audit && audit.findings) || [];
-  let recovered = 0;
-  findings.forEach((f) => {
-    if (!selected.has(f.kind)) return;
-    if (!f.sampleOps || f.sampleOps.length === 0) return;
-    if (f.kind === 'duplicates') recovered += Math.min(20, f.count * 2);
-    else if (f.kind === 'empty_folders') recovered += Math.min(10, f.count * 1);
-    else if (f.kind === 'duplicate_folders') recovered += Math.min(15, Math.ceil(f.count / 1) * 3);
-    else if (f.kind === 'broken') {
-      // Re-apply tier weights — derive counts from items so the projection matches the new scoring.
-      let unsafe = 0;
-      let deviceOnly = 0;
-      let trueBroken = 0;
-      (f.items || []).forEach((it) => {
-        const tier = (it as { tier?: string }).tier || brokenTierFromReason(it.extra);
-        if (tier === 'unsafe') unsafe++;
-        else if (tier === 'device-only') deviceOnly++;
-        else trueBroken++;
-      });
-      // Fall back to total when items were truncated (count > items.length).
-      if (f.count !== (f.items || []).length) {
-        // Scale by proportion when truncated.
-        const scale = (f.items || []).length ? f.count / (f.items || []).length : 1;
-        unsafe = Math.round(unsafe * scale);
-        deviceOnly = Math.round(deviceOnly * scale);
-        trueBroken = Math.round(trueBroken * scale);
-        if (unsafe + deviceOnly + trueBroken !== f.count) {
-          trueBroken += f.count - (unsafe + deviceOnly + trueBroken);
-        }
-      }
-      recovered += Math.min(15, unsafe * 5 + trueBroken * 3 + deviceOnly * 1);
-    } else if (f.kind === 'tracking') recovered += Math.min(5, f.count * 0.5);
-  });
-  const before = audit.healthScore;
-  const score = Math.max(0, Math.min(100, Math.round(before + recovered)));
-  let grade: BookmarkAudit['grade'] = 'Excellent';
-  if (score >= 85) grade = 'Excellent';
-  else if (score >= 70) grade = 'Good';
-  else if (score >= 45) grade = 'Fair';
-  else grade = 'Needs work';
-  return { score, grade, delta: score - before };
-}
-
 // Build domain frequency table with percentages (top 8 only).
 function buildDomainStats(bookmarks: { url?: string }[]): DomainStat[] {
   const m = new Map<string, number>();
@@ -458,7 +341,7 @@ function buildDomainStats(bookmarks: { url?: string }[]): DomainStat[] {
     .slice(0, 8);
 }
 
-// Main audit: scan the tree and return totals, health, findings, and domain stats.
+// Main audit: scan the tree and return totals, findings, and domain stats.
 // Bucket filters the tree to "In my Google account" vs "Only on this device" buckets.
 export function analyzeTree(
   tree: ChromeBookmarkNode[],
@@ -539,7 +422,7 @@ export function analyzeTree(
     null as number | null,
   );
   const avgPerFolder = totalFolders ? Math.round((totalBookmarks / totalFolders) * 10) / 10 : 0;
-  // Broken tier counts for weighted health scoring and descriptive header.
+  // Broken tier counts for the finding description.
   let brokenUnsafe = 0;
   let brokenDeviceOnly = 0;
   let brokenTrulyBroken = 0;
@@ -548,20 +431,6 @@ export function analyzeTree(
     if (t === 'unsafe') brokenUnsafe++;
     else if (t === 'device-only') brokenDeviceOnly++;
     else brokenTrulyBroken++;
-  });
-  const { score, grade, breakdown } = scoreHealth({
-    duplicateBookmarks,
-    emptyFolders: emptyFolders.length,
-    orphans: orphanBookmarks.length,
-    duplicateFolderGroups: duplicateFolderGroups.length,
-    broken: broken.length,
-    brokenUnsafe,
-    brokenDeviceOnly,
-    brokenTrulyBroken,
-    untitled: untitled.length,
-    tracking: tracking.length,
-    stale: stale.length,
-    deep: deep.length,
   });
   const findings: AuditFinding[] = [];
   // Helper to build sample ops for safe fixes.
@@ -925,9 +794,8 @@ export function analyzeTree(
   if (stale.length) summaryParts.push(stale.length + ' stale');
   if (domains.length && domains[0])
     summaryParts.push('top domain ' + domains[0].domain + ' (' + domains[0].pct + '%)');
-  const summary = summaryParts.join(' · ') + '. Health ' + score + '/100 (' + grade + ').';
+  const summary = summaryParts.join(' · ') + '.';
 
-  // Build domain frequency table with percentages (top 8 only).
   const bookmarkAudit: BookmarkAudit = {
     scannedAt: now,
     totals: {
@@ -942,14 +810,11 @@ export function analyzeTree(
       oldestAdded,
       newestAdded,
     },
-    healthScore: score,
-    grade,
     findings,
     domains,
     suggestions,
     summary,
     bucket,
-    breakdown,
     hasTwoBuckets: splitTreeByBucket(tree).hasTwoBuckets,
   };
   return bookmarkAudit;

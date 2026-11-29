@@ -1144,42 +1144,6 @@ dialog::backdrop {
   padding: 10px;
   background: #fff;
 }
-.health-ring {
-  flex: 0 0 88px;
-  width: 88px;
-  height: 88px;
-  border-radius: 50%;
-  background: conic-gradient(var(--hc, #1a73e8) calc(var(--hv, 0) * 1%), #e8eaed 0);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  align-self: center;
-  position: relative;
-  border: 1px solid #dadce0;
-}
-.health-ring::before {
-  content: '';
-  position: absolute;
-  inset: 6px;
-  background: #fff;
-  border-radius: 50%;
-}
-.health-score,
-.health-label {
-  position: relative;
-  z-index: 1;
-}
-.health-score {
-  font-size: 24px;
-  font-weight: 800;
-  line-height: 1;
-}
-.health-label {
-  font-size: 11px;
-  color: #5f6368;
-  margin-top: 2px;
-}
 .health-summary {
   flex: 1 1 auto;
   min-width: 0;
@@ -1365,72 +1329,6 @@ dialog::backdrop {
   padding: 8px 10px;
   white-space: pre-wrap;
 }
-.health-info-btn {
-  position: absolute;
-  z-index: 2;
-  right: 6px;
-  bottom: 6px;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  font-size: 12px;
-  line-height: 1;
-  background: #fff;
-  color: #5f6368;
-  border: 1px solid #dadce0;
-  border-radius: 50%;
-}
-.health-info-btn:hover {
-  background: #e8f0fe;
-  color: #1a73e8;
-}
-.health-breakdown {
-  margin-top: 8px;
-  border: 1px solid #eef1f4;
-  border-radius: 8px;
-  padding: 6px 8px;
-  background: #f8f9fb;
-  font-size: 12px;
-}
-.health-breakdown summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 11.5px;
-  color: #1a73e8;
-}
-.breakdown-list {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.breakdown-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-.breakdown-row b {
-  color: #b3261e;
-}
-.audit-history {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sparkline {
-  flex: 1 1 auto;
-  height: 28px;
-  background: #f8f9fb;
-  border: 1px solid #eef1f4;
-  border-radius: 6px;
-  padding: 2px 4px;
-}
-.spark-label {
-  font-size: 10.5px;
-  color: #80868b;
-  white-space: nowrap;
-}
 .audit-findings-toolbar {
   display: grid;
   gap: 8px;
@@ -1497,10 +1395,6 @@ dialog::backdrop {
   background: transparent;
   color: #8ab4f8;
   border-color: #5f6368;
-}
-.audit-projected {
-  font-size: 12px;
-  margin: 4px 0;
 }
 .audit-bulk-hint {
   font-size: 11px;
