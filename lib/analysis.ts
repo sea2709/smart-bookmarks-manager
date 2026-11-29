@@ -95,9 +95,35 @@ export function filterTreeByBucket(
   return [{ id: '0', title: '', type: 'folder', children: nodes }];
 }
 
+// Walk one bucket subtree and tag every node id with its bucket scope.
+function tagBucketNodes(
+  nodes: ChromeBookmarkNode[],
+  scope: 'account' | 'device',
+  out: Map<string, 'account' | 'device'>,
+): void {
+  nodes.forEach((n) => {
+    if (!n) return;
+    out.set(n.id, scope);
+    (n.children || []).forEach((c) => tagBucketNodes([c], scope, out));
+  });
+}
+
+// Map every node id to its sync bucket so duplicate checks can stay per-bucket.
+export function buildBucketOf(tree: ChromeBookmarkNode[]): Map<string, 'account' | 'device'> {
+  const { account, device } = splitTreeByBucket(tree);
+  const out = new Map<string, 'account' | 'device'>();
+  tagBucketNodes(account, 'account', out);
+  tagBucketNodes(device, 'device', out);
+  return out;
+}
+
 // Flatten the tree into folder infos and bookmark summaries with paths.
 // Keeps all Chrome fields on bookmarks for date-based staleness checks.
-function flattenTree(tree: ChromeBookmarkNode[]): {
+// Bucket tags come from bucketOf so duplicate grouping can stay per-bucket.
+function flattenTree(
+  tree: ChromeBookmarkNode[],
+  bucketOf?: Map<string, 'account' | 'device'>,
+): {
   folders: AuditFolderInfo[];
   bookmarks: (BookmarkSummary & { folderPath: string })[];
 } {
@@ -122,6 +148,7 @@ function flattenTree(tree: ChromeBookmarkNode[]): {
         depth,
         childCount,
         bookmarkCount: bmCount,
+        bucket: bucketOf ? bucketOf.get(node.id) : undefined,
       });
       (node.children || []).forEach((c) => walk(c, path, depth + 1));
     } else if (!isFolderNode(node) && node.url) {
@@ -138,6 +165,7 @@ function flattenTree(tree: ChromeBookmarkNode[]): {
         syncing: node.syncing,
         unmodifiable: node.unmodifiable,
         folderPath: curPath,
+        bucket: bucketOf ? bucketOf.get(node.id) : undefined,
       });
     } else {
       (node.children || []).forEach((c) => walk(c, curPath, depth));
@@ -177,6 +205,21 @@ export function normalizeUrl(raw: string): string {
   }
 }
 
+// List tracking keys present in a URL so UI can show removable chips and audit can count.
+export function trackingParamsInUrl(raw: string): string[] {
+  if (!raw) return [];
+  try {
+    const u = new URL(raw);
+    const found: string[] = [];
+    u.searchParams.forEach((_v, k) => {
+      if (TRACKING_KEYS.includes(k.toLowerCase())) found.push(k.toLowerCase());
+    });
+    return Array.from(new Set(found));
+  } catch {
+    return [];
+  }
+}
+
 // Strip tracking params but keep meaningful query so cleaned URL still resolves.
 export function cleanUrlWithNoTracking(raw: string): string {
   if (!raw) return '';
@@ -191,9 +234,12 @@ export function cleanUrlWithNoTracking(raw: string): string {
 
 // Build authoritative duplicate groups via normalizeUrl so chat does not recount from sample.
 // Copies are newest-first so callers can suggest the first copy to keep.
+// Grouping is per-bucket: the same URL once in each bucket is NOT a duplicate.
+// Bucket comes from the bookmark tag or bucketOf; untagged inputs are single-bucket.
 export function buildDuplicateInfo(
   bookmarks: (BookmarkSummary & { folderPath?: string })[],
-  folders?: { id: string; title: string; path: string }[],
+  folders?: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[],
+  bucketOf?: Map<string, 'account' | 'device'>,
 ): DuplicateInfo {
   const pathById = new Map<string, string>();
   (folders || []).forEach((f) => pathById.set(f.id, f.path));
@@ -203,6 +249,8 @@ export function buildDuplicateInfo(
     if (!norm) return;
     const folderPath =
       (b as { folderPath?: string }).folderPath || pathById.get(b.parentId || '') || '(root)';
+    // Bucket scoping key keeps cross-bucket same-URL entries in separate groups.
+    const bucket = b.bucket || (bucketOf ? bucketOf.get(b.id) : undefined);
     const copy: DuplicateCopy = {
       id: b.id,
       title: b.title || '(untitled)',
@@ -210,10 +258,12 @@ export function buildDuplicateInfo(
       parentId: b.parentId,
       folderPath,
       dateAdded: b.dateAdded,
+      bucket,
     };
-    const arr = byNorm.get(norm) || [];
+    const key = (bucket || '') + '\u0000' + norm;
+    const arr = byNorm.get(key) || [];
     arr.push(copy);
-    byNorm.set(norm, arr);
+    byNorm.set(key, arr);
   });
   const groups: DuplicateGroup[] = [];
   let totalExtra = 0;
@@ -649,18 +699,22 @@ export function analyzeTree(
         .map(({ b }) => ({ op: 'delete_bookmark' as const, bookmarkId: b.id })),
     });
   }
-  // Tracking
+  // Tracking — low severity because cleaning only drops tracker keys and keeps the rest of the query.
+  // Items carry cleanedUrl + removedParams so the panel can render a verifiable before→after diff.
   if (tracking.length) {
     const ops: ChatOp[] = [];
     const items: AuditItem[] = [];
     tracking.slice(0, 60).forEach((b) => {
       const cleaned = cleanUrlWithNoTracking(b.url || '');
+      const removed = trackingParamsInUrl(b.url || '');
       items.push({
         id: b.id,
         title: b.title,
         url: b.url,
         path: b.folderPath,
         extra: cleaned,
+        cleanedUrl: cleaned,
+        removedParams: removed,
       });
       ops.push({ op: 'rename_bookmark', bookmarkId: b.id, newUrl: cleaned });
     });
@@ -668,7 +722,9 @@ export function analyzeTree(
       id: 'tracking',
       kind: 'tracking',
       title: 'Tracking params in URL',
-      description: tracking.length + ' with utm_/fbclid/gclid — clean to shareable form.',
+      description:
+        tracking.length +
+        ' URLs carry utm/fbclid/gclid — cleaning removes only those params and keeps the rest. Safe to undo.',
       severity: 'low',
       count: tracking.length,
       items,

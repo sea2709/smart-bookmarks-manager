@@ -1,7 +1,13 @@
 /* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + verify (4). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
-import { analyzeTree, buildDuplicateInfo, filterTreeByBucket } from '../../lib/analysis';
+import {
+  analyzeTree,
+  buildDuplicateInfo,
+  cleanUrlWithNoTracking,
+  filterTreeByBucket,
+  trackingParamsInUrl,
+} from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
 import { $, send } from '../../lib/panel';
 
@@ -91,6 +97,8 @@ const brokenSeededFor = new Map<string, number>();
 let staleExpanded = false;
 // Armed bulk-delete state (two-step confirm); timeout id to auto-disarm.
 let staleDeleteArmTimer: number | null = null;
+// Tracking preview state — collapsed shows 8, expanded shows all visible (60 max).
+let trackingExpanded = false;
 
 // Generic per-item exclusions for other findings that support per-item checkboxes (duplicates, broken, tracking).
 // Empty folders reuses emptyFolderExcluded for backward compat via helper.
@@ -3604,6 +3612,299 @@ function appendStaleControls(body: HTMLElement, finding: AuditFinding): void {
   renderList();
 }
 
+// Locate a tracking bookmark in Browse — same scanner as broken/stale.
+function locateTrackingBookmark(id: string): void {
+  locateFolderInBrowse(id);
+}
+
+// Append review controls for Tracking params — shows before→after diff and removable chips.
+// Cleaning is non-destructive, so bulk action is primary (not danger) and per-row has Locate/Copy.
+function appendTrackingControls(body: HTMLElement, finding: AuditFinding): void {
+  pruneGenericExcluded(finding);
+  const kind = finding.kind;
+  const excluded = excludedFor(kind);
+  const hint = document.createElement('div');
+  hint.className = 'empty-hint muted tracking-hint';
+  hint.textContent =
+    'Only utm/fbclid/gclid are removed — other query (?id, ?q) stays. Untick to skip. Undo via toast.';
+  body.appendChild(hint);
+  const totalVisible = (finding.items || []).length;
+  // Truncation notice so count badge never misleads when analysis capped at 60.
+  if (totalVisible < finding.count) {
+    const note = document.createElement('div');
+    note.className = 'muted tracking-note';
+    note.textContent =
+      'Showing ' +
+      totalVisible +
+      ' of ' +
+      finding.count +
+      ' — cleaning applies to visible items. Re-run audit after cleaning to pick up the rest.';
+    body.appendChild(note);
+  }
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls tracking-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Include all visible tracking URLs in cleanup';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all visible tracking URLs from cleanup';
+  const toggleList = document.createElement('button');
+  toggleList.type = 'button';
+  toggleList.className = 'toolbar-btn tracking-toggle-list';
+  const bulkClean = document.createElement('button');
+  bulkClean.type = 'button';
+  // Primary style signals safe, reversible clean (not delete).
+  bulkClean.className = 'toolbar-btn btn-primary tracking-bulk-btn';
+  bulkClean.title = 'Clean selected tracking params now (Undo via toast via analysis ops)';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(toggleList);
+  controls.appendChild(bulkClean);
+  body.appendChild(controls);
+  const list = document.createElement('div');
+  list.className = 'tracking-list';
+  list.classList.toggle('is-expanded', trackingExpanded);
+  body.appendChild(list);
+
+  // Sync header count and bulk label to current selection.
+  function syncCounts(): void {
+    const avail = (finding.items || []).filter((it) => !excluded.has(it.id));
+    const eff = avail.length;
+    countEl.textContent = eff + ' of ' + finding.count + ' selected';
+    bulkClean.textContent = 'Clean selected (' + eff + ')';
+    bulkClean.disabled = eff === 0;
+    bulkClean.setAttribute('aria-label', 'Clean ' + eff + ' selected tracking URLs now');
+  }
+
+  // Resolve cleaned URL and removable keys for older cached audits.
+  function getCleanedUrl(it: AuditItem): string {
+    if (it.cleanedUrl) return it.cleanedUrl;
+    if (it.extra) return it.extra;
+    return cleanUrlWithNoTracking(it.url || '');
+  }
+
+  // Resolve removed param keys for chips; falls back to parsing the URL.
+  function getRemovedParams(it: AuditItem): string[] {
+    if (it.removedParams && it.removedParams.length) return it.removedParams;
+    const parsed = trackingParamsInUrl(it.url || '');
+    if (parsed.length) return parsed;
+    return ['utm/fbclid'];
+  }
+
+  // Apply clean for a single bookmark id (per-row Clean or copy verification).
+  function doCleanOne(it: AuditItem, cleaned: string, trigger: HTMLButtonElement | null): void {
+    const op: ChatOp = { op: 'rename_bookmark', bookmarkId: it.id, newUrl: cleaned };
+    applyFindingDirect(
+      finding,
+      {
+        answer: 'Clean tracking params for "' + (it.title || it.id) + '".',
+        actions: [op],
+        note: 'Local — per-bookmark clean',
+        source: 'fallback',
+      },
+      trigger,
+    );
+  }
+
+  // Apply clean for all selected bookmarks.
+  function doCleanSelected(trigger: HTMLButtonElement | null): void {
+    const ids = new Set((finding.items || []).filter((x) => !excluded.has(x.id)).map((x) => x.id));
+    const ops = (finding.sampleOps || []).filter(
+      (op: ChatOp) =>
+        op.op === 'rename_bookmark' && ids.has((op as { bookmarkId: string }).bookmarkId),
+    );
+    if (!ops.length) return;
+    applyFindingDirect(
+      finding,
+      {
+        answer: 'Clean ' + ops.length + ' URLs from Tracking params in URL.',
+        actions: ops as ChatOp[],
+        note: 'Local — per-section clean',
+        source: 'fallback',
+      },
+      trigger,
+    );
+  }
+
+  // Render rows with title + param chips, before→after lines, path, and actions.
+  function renderList(): void {
+    list.innerHTML = '';
+    const all = finding.items || [];
+    const effectiveSelected = all.filter((it) => !excluded.has(it.id)).length;
+    countEl.textContent = effectiveSelected + ' of ' + finding.count + ' selected';
+    bulkClean.textContent = 'Clean selected (' + effectiveSelected + ')';
+    bulkClean.disabled = effectiveSelected === 0;
+    toggleList.textContent = trackingExpanded ? 'Show less' : 'Show all ' + all.length;
+    toggleList.title = trackingExpanded ? 'Collapse list' : 'Expand to show all ' + all.length;
+    list.classList.toggle('is-expanded', trackingExpanded);
+    if (all.length === 0) {
+      const none = document.createElement('div');
+      none.className = 'muted empty-none';
+      none.textContent = 'No tracking params — URLs are clean.';
+      list.appendChild(none);
+      return;
+    }
+    const limit = trackingExpanded ? all.length : Math.min(8, all.length);
+    const slice = all.slice(0, limit);
+    slice.forEach((it) => {
+      const isEx = excluded.has(it.id);
+      const cleaned = getCleanedUrl(it);
+      const removed = getRemovedParams(it);
+      const row = document.createElement('div');
+      row.className = 'tracking-row' + (isEx ? ' is-excluded' : '');
+      row.dataset.id = it.id;
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'empty-check tracking-check';
+      chk.checked = !isEx;
+      chk.setAttribute('aria-label', 'Include ' + (it.title || it.id) + ' in tracking cleanup');
+      chk.title = 'Untick to leave this URL unchanged';
+      chk.addEventListener('change', () => {
+        if (chk.checked) excluded.delete(it.id);
+        else excluded.add(it.id);
+        row.classList.toggle('is-excluded', !chk.checked);
+        syncCounts();
+      });
+      const icon = document.createElement('span');
+      icon.className = 'tracking-icon';
+      icon.textContent = '🔗';
+      icon.setAttribute('aria-hidden', 'true');
+      const main = document.createElement('div');
+      main.className = 'empty-main tracking-main';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'empty-title-row tracking-title-row';
+      const title = document.createElement('span');
+      title.className = 'empty-title tracking-title';
+      title.textContent = it.title || it.url || '(untitled)';
+      title.title = it.title || it.url || '';
+      titleRow.appendChild(title);
+      // Param chips visualize what will be stripped (fast scan).
+      const chips = document.createElement('span');
+      chips.className = 'tracking-chips';
+      removed.slice(0, 4).forEach((k) => {
+        const chip = document.createElement('span');
+        chip.className = 'tracking-chip';
+        chip.textContent = k;
+        chip.title = 'Removed on clean: ' + k;
+        chips.appendChild(chip);
+      });
+      if (removed.length > 4) {
+        const moreChip = document.createElement('span');
+        moreChip.className = 'tracking-chip tracking-chip--more';
+        moreChip.textContent = '+' + (removed.length - 4);
+        moreChip.title = removed.join(', ');
+        chips.appendChild(moreChip);
+      }
+      if (removed.length) titleRow.appendChild(chips);
+      main.appendChild(titleRow);
+      // Before→after diff so user can verify only tracker keys disappear.
+      const beforeLine = document.createElement('div');
+      beforeLine.className = 'empty-path muted tracking-url tracking-url--before';
+      beforeLine.textContent = it.url || '(no URL)';
+      beforeLine.title = it.url || '';
+      main.appendChild(beforeLine);
+      const afterLine = document.createElement('div');
+      afterLine.className = 'empty-path tracking-url tracking-url--after';
+      afterLine.textContent = '→ ' + (cleaned || '(no URL)');
+      afterLine.title = cleaned || it.url || '';
+      main.appendChild(afterLine);
+      const pathLine = document.createElement('div');
+      pathLine.className = 'empty-path muted tracking-path';
+      const folderPath = it.path || '(root)';
+      const bucket = getBucketForFolderId(it.id);
+      pathLine.textContent = bucket ? folderPath + ' · ' + bucket : folderPath;
+      pathLine.title = folderPath;
+      main.appendChild(pathLine);
+      const acts = document.createElement('div');
+      acts.className = 'tracking-actions';
+      const locateBtn = document.createElement('button');
+      locateBtn.type = 'button';
+      locateBtn.className = 'mini-btn';
+      locateBtn.textContent = 'Locate';
+      locateBtn.title = 'Show in Browse bookmarks';
+      locateBtn.setAttribute('aria-label', 'Locate ' + (it.title || 'bookmark') + ' in Browse');
+      locateBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        locateTrackingBookmark(it.id);
+      });
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'mini-btn';
+      copyBtn.textContent = 'Copy';
+      copyBtn.title = 'Copy cleaned URL to clipboard';
+      copyBtn.setAttribute('aria-label', 'Copy cleaned URL for ' + (it.title || 'bookmark'));
+      copyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const target = cleaned || it.url || '';
+        if (!target) return;
+        try {
+          navigator.clipboard.writeText(target).then(
+            () => showToast('Copied cleaned URL.'),
+            () => showToast('Copy failed — select URL manually.'),
+          );
+        } catch {
+          showToast('Copy failed — select URL manually.');
+        }
+      });
+      const cleanBtn = document.createElement('button');
+      cleanBtn.type = 'button';
+      cleanBtn.className = 'mini-btn primary';
+      cleanBtn.textContent = 'Clean';
+      cleanBtn.title = 'Clean this URL now (Undo via toast)';
+      cleanBtn.setAttribute('aria-label', 'Clean ' + (it.title || it.id) + ' now');
+      cleanBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        doCleanOne(it, cleaned, cleanBtn);
+      });
+      acts.appendChild(locateBtn);
+      acts.appendChild(copyBtn);
+      acts.appendChild(cleanBtn);
+      row.appendChild(chk);
+      row.appendChild(icon);
+      row.appendChild(main);
+      row.appendChild(acts);
+      row.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('button, input, select, a')) return;
+        chk.checked = !chk.checked;
+        chk.dispatchEvent(new Event('change'));
+      });
+      list.appendChild(row);
+    });
+    if (!trackingExpanded && all.length > limit) {
+      const more = document.createElement('div');
+      more.className = 'tracking-more muted';
+      more.textContent = '+ ' + (all.length - limit) + ' more hidden — use "Show all" above';
+      list.appendChild(more);
+    }
+  }
+
+  selectAll.addEventListener('click', () => {
+    excluded.clear();
+    renderList();
+  });
+  clearAll.addEventListener('click', () => {
+    (finding.items || []).forEach((it) => excluded.add(it.id));
+    renderList();
+  });
+  toggleList.addEventListener('click', () => {
+    trackingExpanded = !trackingExpanded;
+    renderList();
+  });
+  bulkClean.addEventListener('click', () => {
+    doCleanSelected(bulkClean);
+  });
+  renderList();
+}
+
 // Render an empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
@@ -3837,13 +4138,15 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Empty folders keeps its rich review list; broken gets grouped tiered triage; stale gets age-tiered triage with archive; other deletable findings get per-item checkboxes + bulk delete.
+    // Empty folders keeps its rich review list; broken gets grouped tiered triage; stale gets age-tiered triage with archive; tracking gets before→after diff; other deletable findings get per-item checkboxes + bulk delete.
     if (f.kind === 'empty_folders') {
       appendEmptyFolderControls(body, f);
     } else if (f.kind === 'broken') {
       appendBrokenControls(body, f);
     } else if (f.kind === 'stale') {
       appendStaleControls(body, f);
+    } else if (f.kind === 'tracking') {
+      appendTrackingControls(body, f);
     } else {
       appendGenericFindingControls(body, f);
     }

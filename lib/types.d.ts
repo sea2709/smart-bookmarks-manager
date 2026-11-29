@@ -134,6 +134,8 @@ interface BookmarkSummary {
   folderType?: string;
   syncing?: boolean;
   unmodifiable?: string;
+  /* Sync bucket tag so duplicate grouping never spans buckets. */
+  bucket?: 'account' | 'device';
 }
 
 /* Verify ticket stashed after auto-move: Keep / Move elsewhere / Undo. */
@@ -200,6 +202,10 @@ interface AuditItem {
   dateAdded?: number;
   dateLastUsed?: number;
   reasonCode?: string;
+  cleanedUrl?: string;
+  removedParams?: string[];
+  /* Sync bucket the item lives in; duplicate findings set this. */
+  bucket?: 'account' | 'device';
 }
 interface AuditFinding {
   id: string;
@@ -239,6 +245,8 @@ interface AuditFolderInfo {
   depth: number;
   childCount: number;
   bookmarkCount: number;
+  /* Sync bucket tag; folder-name duplicates never span buckets. */
+  bucket?: 'account' | 'device';
 }
 
 /* Panel -> background requests; discriminated on `type` in the message router. */
@@ -304,6 +312,8 @@ interface DuplicateCopy {
   parentId?: string;
   folderPath?: string;
   dateAdded?: number;
+  /* Sync bucket the copy lives in; a group never spans buckets. */
+  bucket?: 'account' | 'device';
 }
 
 /* One normalized-URL group with >1 bookmarks; newest copy first. */
@@ -323,7 +333,7 @@ interface DuplicateInfo {
 interface PlanChatInput {
   history: BookmarkChatTurn[];
   userMessage: string;
-  folders: { id: string; title: string; path: string }[];
+  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo?: DuplicateInfo;
   bucket?: AuditBucket;
