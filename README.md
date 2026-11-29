@@ -48,7 +48,7 @@ Deterministic scan of the live bookmark tree (no model needed).
   - Deep nesting (depth > 3)
   - Top domains (top 8 with %)
 - **Suggested next steps** ordered list from findings.
-- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean), and bucket compare.
+- **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean).
 - **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) with per-op error handling and undo.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 

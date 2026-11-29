@@ -85,6 +85,11 @@ brokenExpandedByTier.set('unsafe', true);
 brokenExpandedByTier.set('device-only', true);
 brokenExpandedByTier.set('broken', true);
 const brokenSeededFor = new Map<string, number>();
+// Stale is a single flat list (no tiers/groups) — bucket scope is fixed in Analyze header.
+// Expanded flag drives Show all / Show less for the single list preview.
+let staleExpanded = false;
+// Armed bulk-delete state (two-step confirm); timeout id to auto-disarm.
+let staleDeleteArmTimer: number | null = null;
 
 // Generic per-item exclusions for other findings that support per-item checkboxes (duplicates, broken, tracking).
 // Empty folders reuses emptyFolderExcluded for backward compat via helper.
@@ -2137,57 +2142,6 @@ function setAuditBusy(busy: boolean): void {
   if (status && busy) status.textContent = 'Scanning bookmark tree…';
 }
 
-// Render account vs device compare when bucket is "all" and two buckets exist.
-function renderBucketCompare(audit: BookmarkAudit, tree: ChromeBookmarkNode[]): void {
-  const wrap = $('auditCompare') as HTMLElement | null;
-  if (!wrap) return;
-  if (audit.bucket !== 'all' || !audit.hasTwoBuckets) {
-    wrap.hidden = true;
-    wrap.innerHTML = '';
-    return;
-  }
-  const accountAudit = analyzeTree(filterTreeByBucket(tree, 'account'), Date.now(), 'account');
-  const deviceAudit = analyzeTree(filterTreeByBucket(tree, 'device'), Date.now(), 'device');
-  wrap.hidden = false;
-  wrap.innerHTML = '';
-  const title = document.createElement('div');
-  title.className = 'muted';
-  title.style.fontSize = '11px';
-  title.textContent = 'Bucket comparison (auto-scoped per bucket)';
-  const grid = document.createElement('div');
-  grid.className = 'compare-grid';
-  const mkCard = (label: string, a: BookmarkAudit): HTMLElement => {
-    const card = document.createElement('div');
-    card.className = 'compare-card';
-    const h = document.createElement('h5');
-    h.textContent = label;
-    card.appendChild(h);
-    const rows: Array<[string, string]> = [
-      ['bookmarks', String(a.totals.bookmarks)],
-      ['folders', String(a.totals.folders)],
-      ['duplicates', String(a.totals.duplicateBookmarks)],
-      ['empty', String(a.totals.emptyFolders)],
-    ];
-    rows.forEach(([k, v]) => {
-      const r = document.createElement('div');
-      r.className = 'compare-row';
-      const kk = document.createElement('span');
-      kk.textContent = k;
-      kk.className = 'muted';
-      const vv = document.createElement('b');
-      vv.textContent = v;
-      r.appendChild(kk);
-      r.appendChild(vv);
-      card.appendChild(r);
-    });
-    return card;
-  };
-  grid.appendChild(mkCard('Account', accountAudit));
-  grid.appendChild(mkCard('Device', deviceAudit));
-  wrap.appendChild(title);
-  wrap.appendChild(grid);
-}
-
 // Filter findings by search text (title/path/url).
 function findingMatches(f: AuditFinding, q: string): boolean {
   if (!q) return true;
@@ -2418,6 +2372,20 @@ function locateBrokenBookmark(id: string): void {
   locateFolderInBrowse(id);
 }
 
+// Full date for stale rows (e.g., "Jan 3, 2024") so users can verify age.
+function formatFullDate(ts: number | undefined | null): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return '';
+  }
+}
+
 // Human label for a per-section bulk button; delete vs clean.
 function bulkActionLabelFor(f: AuditFinding, n: number): string {
   const verb =
@@ -2433,7 +2401,9 @@ function bulkActionLabelFor(f: AuditFinding, n: number): string {
             ? 'Delete selected folders'
             : f.kind === 'broken'
               ? 'Delete broken'
-              : 'Apply cleanup';
+              : f.kind === 'stale'
+                ? 'Delete stale'
+                : 'Apply cleanup';
   return verb + ' (' + n + ')';
 }
 
@@ -2492,6 +2462,7 @@ function applyFindingDirect(
       (plan.actions as ChatOp[]).forEach((op) => {
         if (op.op === 'delete_bookmark') set.delete(op.bookmarkId);
         if (op.op === 'rename_bookmark') set.delete(op.bookmarkId);
+        if (op.op === 'move_bookmark') set.delete(op.bookmarkId);
       });
     }
     refreshTree();
@@ -3234,6 +3205,270 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
   renderGrouped();
 }
 
+// Locate a stale bookmark in Browse (same scanner as broken).
+function locateStaleBookmark(id: string): void {
+  locateFolderInBrowse(id);
+}
+
+// Append review controls for Stale bookmarks — single flat list, oldest first, delete-only (simple).
+function appendStaleControls(body: HTMLElement, finding: AuditFinding): void {
+  pruneGenericExcluded(finding);
+  const kind = finding.kind;
+  const excluded = excludedFor(kind);
+  const hint = document.createElement('div');
+  hint.className = 'empty-hint muted stale-hint';
+  hint.textContent = 'Not opened in 12+ months. Untick to keep a bookmark.';
+  body.appendChild(hint);
+  if ((finding.items || []).length < finding.count) {
+    const note = document.createElement('div');
+    note.className = 'muted stale-note';
+    note.textContent =
+      'Showing ' +
+      (finding.items || []).length +
+      ' oldest of ' +
+      finding.count +
+      ' — oldest first.';
+    body.appendChild(note);
+  }
+  const controls = document.createElement('div');
+  controls.className = 'empty-controls stale-controls';
+  const countEl = document.createElement('span');
+  countEl.className = 'muted empty-count';
+  countEl.setAttribute('aria-live', 'polite');
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button';
+  selectAll.className = 'toolbar-btn';
+  selectAll.textContent = 'Select all';
+  selectAll.title = 'Include all visible stale bookmarks in cleanup';
+  const clearAll = document.createElement('button');
+  clearAll.type = 'button';
+  clearAll.className = 'toolbar-btn';
+  clearAll.textContent = 'Clear';
+  clearAll.title = 'Exclude all visible stale bookmarks from cleanup';
+  const toggleList = document.createElement('button');
+  toggleList.type = 'button';
+  toggleList.className = 'toolbar-btn stale-toggle-list';
+  const deleteSelected = document.createElement('button');
+  deleteSelected.type = 'button';
+  deleteSelected.className = 'toolbar-btn btn-danger empty-delete-selected stale-delete-selected';
+  deleteSelected.title = 'Delete selected stale bookmarks now (two-step confirm — Undo via toast)';
+  controls.appendChild(countEl);
+  controls.appendChild(selectAll);
+  controls.appendChild(clearAll);
+  controls.appendChild(toggleList);
+  controls.appendChild(deleteSelected);
+  body.appendChild(controls);
+  const list = document.createElement('div');
+  list.className = 'stale-list';
+  list.classList.toggle('is-expanded', staleExpanded);
+  body.appendChild(list);
+  function syncCounts(): void {
+    const avail = (finding.items || []).filter((it) => !excluded.has(it.id));
+    const eff = avail.length;
+    countEl.textContent = `${eff} of ${finding.count} selected`;
+    deleteSelected.textContent = `Delete selected (${eff})`;
+    deleteSelected.disabled = eff === 0;
+    deleteSelected.setAttribute('aria-label', `Delete ${eff} selected stale bookmarks now`);
+  }
+  function doDelete(ids: string[], trigger: HTMLButtonElement | null): void {
+    if (!ids.length) return;
+    const setIds = new Set(ids);
+    const ops = (finding.sampleOps || []).filter(
+      (op: ChatOp) =>
+        op.op === 'delete_bookmark' && setIds.has((op as { bookmarkId: string }).bookmarkId),
+    );
+    const finalOps =
+      ops.length > 0 ? ops : ids.map((id) => ({ op: 'delete_bookmark' as const, bookmarkId: id }));
+    applyFindingDirect(
+      finding,
+      {
+        answer: `Delete ${finalOps.length} stale bookmark(s) from Stale.`,
+        actions: finalOps as unknown as ChatOp[],
+        note: 'Local — per-section delete',
+        source: 'fallback',
+      },
+      trigger,
+    );
+  }
+  function armDelete(btn: HTMLButtonElement, onConfirm: () => void, label: string | null): void {
+    if (btn.dataset.armed === '1') {
+      btn.dataset.armed = '';
+      btn.textContent = label || btn.textContent || 'Delete';
+      if (staleDeleteArmTimer) window.clearTimeout(staleDeleteArmTimer);
+      staleDeleteArmTimer = null;
+      onConfirm();
+      return;
+    }
+    btn.dataset.armed = '1';
+    if (label) btn.dataset.label = label;
+    btn.textContent = 'Confirm delete?';
+    if (staleDeleteArmTimer) window.clearTimeout(staleDeleteArmTimer);
+    staleDeleteArmTimer = window.setTimeout(() => {
+      btn.dataset.armed = '';
+      const orig = btn.dataset.label;
+      if (orig) btn.textContent = orig;
+      staleDeleteArmTimer = null;
+    }, 3500);
+  }
+  function renderList(): void {
+    list.innerHTML = '';
+    const all = finding.items || [];
+    const effectiveSelected = all.filter((it) => !excluded.has(it.id)).length;
+    countEl.textContent = `${effectiveSelected} of ${finding.count} selected`;
+    deleteSelected.textContent = `Delete selected (${effectiveSelected})`;
+    deleteSelected.disabled = effectiveSelected === 0;
+    toggleList.textContent = staleExpanded ? 'Show less' : `Show all ${all.length}`;
+    toggleList.title = staleExpanded ? 'Collapse list' : `Expand to show all ${all.length}`;
+    list.classList.toggle('is-expanded', staleExpanded);
+    if (all.length === 0) {
+      const none = document.createElement('div');
+      none.className = 'muted empty-none';
+      none.textContent = 'No stale bookmarks.';
+      list.appendChild(none);
+      return;
+    }
+    const limit = staleExpanded ? all.length : Math.min(8, all.length);
+    const slice = all.slice(0, limit);
+    slice.forEach((it) => {
+      const isEx = excluded.has(it.id);
+      const row = document.createElement('div');
+      row.className = 'stale-row' + (isEx ? ' is-excluded' : '');
+      row.dataset.id = it.id;
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'empty-check stale-check';
+      chk.checked = !isEx;
+      chk.setAttribute('aria-label', `Include ${it.title || it.id} in stale cleanup`);
+      chk.title = 'Untick to keep this stale bookmark';
+      chk.addEventListener('change', () => {
+        if (chk.checked) excluded.delete(it.id);
+        else excluded.add(it.id);
+        row.classList.toggle('is-excluded', !chk.checked);
+        syncCounts();
+      });
+      const rowIcon = document.createElement('span');
+      rowIcon.className = 'stale-row-icon';
+      rowIcon.textContent = '🕓';
+      rowIcon.setAttribute('aria-hidden', 'true');
+      const main = document.createElement('div');
+      main.className = 'empty-main stale-main';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'empty-title-row';
+      const title = document.createElement('span');
+      title.className = 'empty-title stale-title';
+      title.textContent = it.title || it.url || '(untitled)';
+      title.title = it.title || it.url || '';
+      const ageChip = document.createElement('span');
+      ageChip.className = 'stale-age-chip';
+      ageChip.textContent = it.extra || 'stale';
+      ageChip.title = `Added ${formatFullDate(it.dateAdded) || 'unknown'}${it.dateLastUsed ? ` · Last used ${formatFullDate(it.dateLastUsed)}` : ' · Last used unknown'}`;
+      titleRow.appendChild(title);
+      titleRow.appendChild(ageChip);
+      main.appendChild(titleRow);
+      const fullUrl = it.url || '';
+      const urlDisplay =
+        fullUrl && fullUrl.length > 80 ? fullUrl.slice(0, 77) + '…' : fullUrl || '(no URL)';
+      const urlLine = document.createElement('div');
+      urlLine.className = 'empty-path muted stale-url';
+      urlLine.textContent = urlDisplay;
+      urlLine.title = fullUrl || '';
+      main.appendChild(urlLine);
+      const pathLine = document.createElement('div');
+      pathLine.className = 'empty-path muted stale-path';
+      const folderPath = it.path || '(root)';
+      const bucket = getBucketForFolderId(it.id);
+      pathLine.textContent = bucket ? `${folderPath} · ${bucket}` : folderPath;
+      pathLine.title = folderPath;
+      main.appendChild(pathLine);
+      const dateLine = document.createElement('div');
+      dateLine.className = 'empty-path muted stale-date';
+      const addedTxt = formatFullDate(it.dateAdded);
+      const lastTxt = it.dateLastUsed ? formatFullDate(it.dateLastUsed) : '';
+      const usedTxt = lastTxt
+        ? 'Not opened since ' + lastTxt
+        : 'Last used unknown — may still be valuable';
+      dateLine.textContent = addedTxt ? `Added ${addedTxt} · ${usedTxt}` : usedTxt;
+      dateLine.title = `Criteria: added >1yr and not opened in 1yr. dateLastUsed may be missing from Chrome.`;
+      main.appendChild(dateLine);
+      const acts = document.createElement('div');
+      acts.className = 'stale-actions';
+      const locateBtn = document.createElement('button');
+      locateBtn.type = 'button';
+      locateBtn.className = 'mini-btn';
+      locateBtn.textContent = 'Locate';
+      locateBtn.title = 'Show in Browse bookmarks';
+      locateBtn.setAttribute('aria-label', `Locate ${it.title || 'bookmark'} in Browse`);
+      locateBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        locateStaleBookmark(it.id);
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'mini-btn danger';
+      delBtn.textContent = 'Delete';
+      delBtn.title = 'Delete this bookmark now (Undo via toast)';
+      delBtn.setAttribute('aria-label', `Delete ${it.title || it.id}`);
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const node = findNode(lastTree, it.id);
+        if (node) {
+          openDeleteDialog(node, true);
+        } else {
+          deleteBookmark(it.id)
+            .then(() => {
+              refreshTree();
+              if (hasAuditedOnce) handleRunAudit();
+            })
+            .catch((err: Error) => {
+              const el = $('auditError') as HTMLElement | null;
+              if (el) el.textContent = err.message;
+            });
+        }
+      });
+      acts.appendChild(locateBtn);
+      acts.appendChild(delBtn);
+      row.appendChild(chk);
+      row.appendChild(rowIcon);
+      row.appendChild(main);
+      row.appendChild(acts);
+      row.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('button, input, select, a')) return;
+        chk.checked = !chk.checked;
+        chk.dispatchEvent(new Event('change'));
+      });
+      list.appendChild(row);
+    });
+    if (!staleExpanded && all.length > limit) {
+      const more = document.createElement('div');
+      more.className = 'stale-more muted';
+      more.textContent = `+ ${all.length - limit} more hidden — use “Show all” above`;
+      list.appendChild(more);
+    }
+  }
+  selectAll.addEventListener('click', () => {
+    excluded.clear();
+    renderList();
+  });
+  clearAll.addEventListener('click', () => {
+    (finding.items || []).forEach((it) => excluded.add(it.id));
+    renderList();
+  });
+  toggleList.addEventListener('click', () => {
+    staleExpanded = !staleExpanded;
+    renderList();
+  });
+  deleteSelected.addEventListener('click', () => {
+    const ids = (finding.items || []).filter((it) => !excluded.has(it.id)).map((it) => it.id);
+    if (!ids.length) return;
+    armDelete(
+      deleteSelected,
+      () => doDelete(ids, deleteSelected),
+      `Delete selected (${ids.length})`,
+    );
+  });
+  renderList();
+}
+
 // Render an empty state when no tree is available.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function renderAuditEmpty(msg: string): void {
@@ -3261,7 +3496,6 @@ function renderAudit(audit: BookmarkAudit): void {
   brokenSeededFor.clear();
   setAuditBusy(false);
 
-  const treeForCompare = lastTree.length ? lastTree : [];
   // Empty bucket: show helpful empty state with switch CTA, hide summary.
   if (audit.totals.bookmarks === 0 && auditBucket !== 'all') {
     ($('auditEmpty') as HTMLElement).hidden = false;
@@ -3280,8 +3514,6 @@ function renderAudit(audit: BookmarkAudit): void {
       btn.onclick = () => setAuditBucket(other as 'account' | 'device');
     }
     ($('auditHealth') as HTMLElement).hidden = true;
-    const cmp = $('auditCompare') as HTMLElement | null;
-    if (cmp) cmp.hidden = true;
     ($('auditDomains') as HTMLElement).hidden = true;
     ($('auditSuggestions') as HTMLElement).hidden = true;
     ($('auditFindings') as HTMLElement).hidden = true;
@@ -3360,7 +3592,6 @@ function renderAudit(audit: BookmarkAudit): void {
   } else {
     domainsWrap.hidden = true;
   }
-  renderBucketCompare(audit, treeForCompare);
   // Suggestions — clickable to select the linked finding and highlight it.
   const suggWrap = $('auditSuggestions') as HTMLElement;
   const suggList = $('auditSuggestionList') as HTMLElement;
@@ -3484,11 +3715,13 @@ function renderFindings(audit: BookmarkAudit): void {
     desc.className = 'finding-desc';
     desc.textContent = f.description;
     body.appendChild(desc);
-    // Empty folders keeps its rich review list; broken gets grouped tiered triage; other deletable findings get per-item checkboxes + bulk delete.
+    // Empty folders keeps its rich review list; broken gets grouped tiered triage; stale gets age-tiered triage with archive; other deletable findings get per-item checkboxes + bulk delete.
     if (f.kind === 'empty_folders') {
       appendEmptyFolderControls(body, f);
     } else if (f.kind === 'broken') {
       appendBrokenControls(body, f);
+    } else if (f.kind === 'stale') {
+      appendStaleControls(body, f);
     } else {
       appendGenericFindingControls(body, f);
     }

@@ -226,6 +226,8 @@ interface AuditItem {
   path?: string;
   extra?: string;
   tier?: BrokenTier;
+  dateAdded?: number;
+  dateLastUsed?: number;
   reasonCode?: string;
 }
 interface AuditFinding {
@@ -258,7 +260,6 @@ interface BookmarkAudit {
   suggestions: AuditSuggestionStep[];
   summary: string;
   bucket?: AuditBucket;
-  hasTwoBuckets?: boolean;
 }
 interface AuditFolderInfo {
   id: string;

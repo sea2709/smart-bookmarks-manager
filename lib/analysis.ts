@@ -24,7 +24,6 @@ const GENERIC_TITLES = new Set(
 );
 
 const STALE_MS = 365 * 24 * 60 * 60 * 1000;
-const VERY_STALE_MS = 2 * 365 * 24 * 60 * 60 * 1000;
 
 // Top-level sync folder ("Mobile bookmarks") is hidden from Chrome UI and from the
 // hierarchy browser — audit skips it so totals match the visible tree.
@@ -69,7 +68,6 @@ function getTopLevelNodes(tree: ChromeBookmarkNode[]): ChromeBookmarkNode[] {
 export function splitTreeByBucket(tree: ChromeBookmarkNode[]): {
   account: ChromeBookmarkNode[];
   device: ChromeBookmarkNode[];
-  hasTwoBuckets: boolean;
 } {
   const top = getTopLevelNodes(tree).filter((n) => !isMobileSyncFolder(n));
   const titleCount: Record<string, number> = {};
@@ -82,7 +80,7 @@ export function splitTreeByBucket(tree: ChromeBookmarkNode[]): {
     if (occ === 0) account.push(n);
     else device.push(n);
   });
-  return { account, device, hasTwoBuckets: account.length > 0 && device.length > 0 };
+  return { account, device };
 }
 
 // Return a synthetic tree scoped to the chosen bucket; "all" returns the original.
@@ -393,7 +391,6 @@ export function analyzeTree(
     if (last && now - last < STALE_MS) return false;
     return true;
   });
-  const veryStale = stale.filter((b) => !b.dateAdded || now - b.dateAdded > VERY_STALE_MS);
   // Untitled / generic.
   const untitled = bookmarks.filter((b) => isUntitled(b.title));
   // Broken / suspicious URLs.
@@ -571,30 +568,33 @@ export function analyzeTree(
       sampleOps: ops.slice(0, 150),
     });
   }
-  // Stale
+  // Stale — single flat list, oldest first, delete-only (simple, no archive or tiers).
   if (stale.length) {
     const sortedStale = [...stale].sort((a, b) => (a.dateAdded || 0) - (b.dateAdded || 0));
+    const items: AuditItem[] = sortedStale.slice(0, 60).map((b) => ({
+      id: b.id,
+      title: b.title,
+      url: b.url,
+      path: b.folderPath,
+      extra: ageLabel(b.dateAdded, now),
+      dateAdded: b.dateAdded,
+      dateLastUsed: (b as { dateLastUsed?: number }).dateLastUsed,
+    }));
     findings.push({
       id: 'stale',
       kind: 'stale',
-      title: 'Stale bookmarks (1yr+)',
+      title: 'Stale · 1yr+ not opened',
       description:
         stale.length +
         ' bookmark' +
         (stale.length === 1 ? '' : 's') +
-        ' untouched for 12+ months' +
-        (veryStale.length ? ' (' + veryStale.length + ' over 2yr)' : '') +
-        '. Review and archive or delete.',
+        ' not opened in 12+ months — oldest first.',
       severity: 'low',
       count: stale.length,
-      items: sortedStale.slice(0, 60).map((b) => ({
-        id: b.id,
-        title: b.title,
-        url: b.url,
-        path: b.folderPath,
-        extra: ageLabel(b.dateAdded, now),
-      })),
-      sampleOps: [], // destructive; user must confirm explicitly
+      items,
+      sampleOps: sortedStale
+        .slice(0, 100)
+        .map((b) => ({ op: 'delete_bookmark' as const, bookmarkId: b.id })),
     });
   }
   // Untitled
@@ -815,7 +815,6 @@ export function analyzeTree(
     suggestions,
     summary,
     bucket,
-    hasTwoBuckets: splitTreeByBucket(tree).hasTwoBuckets,
   };
   return bookmarkAudit;
 }
