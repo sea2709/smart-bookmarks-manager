@@ -1326,9 +1326,6 @@ dialog::backdrop {
   display: grid;
   gap: 8px;
 }
-.audit-search-wrap input[type='search'] {
-  flex: 1;
-}
 .audit-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1357,10 +1354,6 @@ dialog::backdrop {
 .legend-dot.manual {
   background: transparent;
   border: 1px dashed #80868b;
-}
-.audit-selection-count {
-  font-size: 11.5px;
-  white-space: nowrap;
 }
 
 .finding.is-collapsed .finding-body {

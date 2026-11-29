@@ -63,8 +63,7 @@ let auditBucket: 'all' | 'account' | 'device' = 'account';
 let auditBusy = false;
 // True after first audit completes; controls empty-state vs results.
 let hasAuditedOnce = false;
-// Findings filter text and collapsed findings.
-let auditFindingsFilter = '';
+// Collapsed findings by kind.
 const auditCollapsed = new Set<string>();
 // Empty-folder review state: per-folder exclusions and collapsed list.
 const emptyFolderExcluded = new Set<string>();
@@ -2142,26 +2141,6 @@ function setAuditBusy(busy: boolean): void {
   if (status && busy) status.textContent = 'Scanning bookmark tree…';
 }
 
-// Filter findings by search text (title/path/url).
-function findingMatches(f: AuditFinding, q: string): boolean {
-  if (!q) return true;
-  const lower = q.toLowerCase();
-  if (f.title.toLowerCase().includes(lower)) return true;
-  if (f.description.toLowerCase().includes(lower)) return true;
-  if (
-    (f.items || []).some(
-      (it) =>
-        (it.title || '').toLowerCase().includes(lower) ||
-        (it.url || '').toLowerCase().includes(lower) ||
-        (it.path || '').toLowerCase().includes(lower) ||
-        (it.extra || '').toLowerCase().includes(lower) ||
-        (it.tier || '').toLowerCase().includes(lower),
-    )
-  )
-    return true;
-  return false;
-}
-
 // Toggle collapse for a single finding kind.
 function toggleFindingCollapsed(kind: string): void {
   if (auditCollapsed.has(kind)) auditCollapsed.delete(kind);
@@ -3634,10 +3613,10 @@ function renderAudit(audit: BookmarkAudit): void {
 }
 
 // Render findings list with per-item review checkboxes for direct cleanup.
+// Shows every finding from the audit; severity legend and expand/collapse live in the toolbar.
 function renderFindings(audit: BookmarkAudit): void {
   const wrap = $('auditFindings') as HTMLElement;
   const toolbar = $('auditFindingsToolbar') as HTMLElement | null;
-  const countEl = $('auditSelectionCount') as HTMLElement | null;
   wrap.innerHTML = '';
   if (!audit.findings || audit.findings.length === 0) {
     if (toolbar) toolbar.hidden = true;
@@ -3646,25 +3625,12 @@ function renderFindings(audit: BookmarkAudit): void {
     empty.className = 'audit-empty';
     empty.textContent = 'No issues — your collection is in good shape.';
     wrap.appendChild(empty);
-    if (countEl) countEl.textContent = '';
-    return;
-  }
-  const filtered = audit.findings.filter((f) => findingMatches(f, auditFindingsFilter));
-  if (filtered.length === 0) {
-    wrap.hidden = false;
-    const empty = document.createElement('div');
-    empty.className = 'audit-empty';
-    empty.textContent = 'No findings match "' + auditFindingsFilter + '".';
-    wrap.appendChild(empty);
-    if (toolbar) toolbar.hidden = false;
-    if (countEl) countEl.textContent = '0 of ' + audit.findings.length + ' shown';
     return;
   }
   if (toolbar) toolbar.hidden = false;
-  if (countEl) countEl.textContent = filtered.length + ' of ' + audit.findings.length + ' shown';
   wrap.hidden = false;
   // Sorted by severity then count for scannability.
-  const sorted = [...filtered].sort((a, b) => {
+  const sorted = [...audit.findings].sort((a, b) => {
     const sev = { high: 3, medium: 2, low: 1 } as Record<string, number>;
     return sev[b.severity] - sev[a.severity] || b.count - a.count;
   });
@@ -4352,34 +4318,7 @@ function bind(): void {
   // --- Analyze & Cleanup bindings ---
   const runAuditBtn = $('runAuditBtn') as HTMLButtonElement | null;
   if (runAuditBtn) runAuditBtn.addEventListener('click', handleRunAudit);
-  // Findings filter + legend actions.
-  const findingsSearch = $('auditFindingsSearch') as HTMLInputElement | null;
-  const clearFindings = $('clearAuditFindingsSearch') as HTMLButtonElement | null;
-  if (findingsSearch) {
-    findingsSearch.addEventListener('input', () => {
-      auditFindingsFilter = (findingsSearch.value || '').trim();
-      if (clearFindings) clearFindings.hidden = !auditFindingsFilter;
-      if (lastAudit) renderFindings(lastAudit);
-    });
-    findingsSearch.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        findingsSearch.value = '';
-        auditFindingsFilter = '';
-        if (clearFindings) clearFindings.hidden = true;
-        if (lastAudit) renderFindings(lastAudit);
-      }
-    });
-  }
-  if (clearFindings) {
-    clearFindings.addEventListener('click', () => {
-      if (!findingsSearch) return;
-      findingsSearch.value = '';
-      auditFindingsFilter = '';
-      clearFindings.hidden = true;
-      if (lastAudit) renderFindings(lastAudit);
-      findingsSearch.focus();
-    });
-  }
+  // Findings legend actions (expand/collapse all).
   const expandAll = $('auditExpandAll') as HTMLButtonElement | null;
   const collapseAll = $('auditCollapseAll') as HTMLButtonElement | null;
   if (expandAll)
