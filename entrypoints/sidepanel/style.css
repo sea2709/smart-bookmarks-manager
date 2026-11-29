@@ -2208,7 +2208,7 @@ dialog::backdrop {
     justify-content: flex-end;
   }
 }
-/* Stale bookmarks — age-tiered triage mirroring broken triage (Very stale 2yr+ vs Stale 1yr+). */
+/* Stale bookmarks — single flat list (no tiers); age chip carries the date info. */
 .stale-hint {
   line-height: 1.4;
 }
@@ -2343,9 +2343,6 @@ dialog::backdrop {
 .stale-row.is-excluded .stale-title {
   text-decoration: line-through;
   color: #202124;
-}
-.stale-row {
-  border-left: 3px solid #e8f0fe;
 }
 .stale-check {
   flex: 0 0 auto;
