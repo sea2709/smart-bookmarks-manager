@@ -85,14 +85,15 @@ const auditCollapsed = new Set<string>();
 const emptyFolderExcluded = new Set<string>();
 let emptyFolderExpanded = false;
 const EMPTY_PREVIEW_N = 8;
-// Broken tier filter and per-tier expanded state for grouped triage.
+// Broken tier metadata and per-tier expanded state for grouped triage.
+// Bucket scope is already chosen in Analyze header (All/Account/Device) before analysis,
+// so the Broken section shows all tiers from that scoped bucket without a second bucket filter.
 const BROKEN_TIER_ORDER: BrokenTier[] = ['unsafe', 'device-only', 'broken'];
 const BROKEN_TIER_META: Record<BrokenTier, { label: string; icon: string; color: string }> = {
   unsafe: { label: 'Unsafe', icon: '⛔', color: '#b3261e' },
   'device-only': { label: 'Device-only', icon: '🔒', color: '#1a73e8' },
   broken: { label: 'Broken', icon: '❌', color: '#b06000' },
 };
-let brokenFilterTier: BrokenTier | 'all' = 'all';
 const brokenExpandedByTier = new Map<BrokenTier, boolean>();
 // Default: unsafe collapsed a bit more, others expanded — encourages selective review.
 brokenExpandedByTier.set('unsafe', true);
@@ -1162,7 +1163,7 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
   delBtn.className = 'mini-btn danger';
-  delBtn.textContent = '✕';
+  delBtn.textContent = 'Delete';
   delBtn.title = 'Delete folder and contents';
   delBtn.setAttribute('aria-label', 'Delete folder ' + (node.title || ''));
   delBtn.addEventListener('click', (e: Event) => {
@@ -2461,8 +2462,8 @@ function locateBrokenBookmark(id: string): void {
   locateFolderInBrowse(id);
 }
 
-// Sync the broken card master checkbox to the per-row selection (always enabled, indeterminate when partial).
-// Keeps auditSelectedKinds in sync so the global preview reflects actual per-row choices.
+// Sync the broken card master checkbox to per-row selection across the whole bucket-scoped list.
+// No tier filter — finding.items already reflects the Analyze bucket chosen before analysis.
 function syncBrokenMasterState(
   body: HTMLElement,
   finding: AuditFinding,
@@ -2473,9 +2474,7 @@ function syncBrokenMasterState(
     .closest('.finding')
     ?.querySelector('.finding-check') as HTMLInputElement | null;
   if (!master) return;
-  const visible = (finding.items || []).filter(
-    (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
-  );
+  const visible = finding.items || [];
   const avail = visible.filter((it) => !excluded.has(it.id)).length;
   if (avail === 0) {
     master.checked = false;
@@ -3084,63 +3083,20 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
 }
 
 // Append grouped review controls for Risky / non-portable links (broken tier).
-// Splits flat list into Unsafe / Device-only / Broken with filter chips, per-tier bulk, and rich rows.
+// Shows all tiers from the Analyze bucket chosen before analysis — no secondary bucket/risk filter.
+// Grouped Unsafe/Device-only/Broken with per-tier bulk actions and rich rows.
 function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
   pruneGenericExcluded(finding);
   const kind = finding.kind;
   const excluded = excludedFor(kind);
   // Helper paragraph — explains tiered triage and that unsafe is excluded by default.
+  // Bucket is already fixed by the Analyze header, so no All/Device-only chips here.
   const hint = document.createElement('div');
   hint.className = 'empty-hint muted broken-hint';
   hint.textContent =
     "Grouped by risk. Untick to keep a link. Unsafe (javascript:/data:) starts unticked — tick only if you're sure. Device-only is safe to keep.";
   body.appendChild(hint);
-  // Filter chips — quick way to show one tier at a time.
-  const chipsRow = document.createElement('div');
-  chipsRow.className = 'broken-chips';
-  chipsRow.setAttribute('role', 'toolbar');
-  chipsRow.setAttribute('aria-label', 'Filter broken links by risk tier');
-  const tiers = [...BROKEN_TIER_ORDER];
-  const counts = new Map<BrokenTier, number>();
-  tiers.forEach((t) => counts.set(t, 0));
-  (finding.items || []).forEach((it) => {
-    const t = brokenTierForItem(it);
-    counts.set(t, (counts.get(t) || 0) + 1);
-  });
-  const allChip = document.createElement('button');
-  allChip.type = 'button';
-  allChip.className = 'broken-chip' + (brokenFilterTier === 'all' ? ' is-active' : '');
-  allChip.textContent = `All · ${finding.count}`;
-  allChip.title = 'Show all risk levels';
-  allChip.setAttribute('aria-pressed', String(brokenFilterTier === 'all'));
-  allChip.addEventListener('click', () => {
-    brokenFilterTier = 'all';
-    renderGrouped();
-  });
-  chipsRow.appendChild(allChip);
-  tiers.forEach((t) => {
-    const c = counts.get(t) || 0;
-    if (c === 0) return;
-    const meta = BROKEN_TIER_META[t];
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'broken-chip broken-chip--' + t + (brokenFilterTier === t ? ' is-active' : '');
-    chip.textContent = `${meta.icon} ${meta.label} · ${c}`;
-    chip.title =
-      t === 'unsafe'
-        ? 'Security risk — delete unless intentional'
-        : t === 'device-only'
-          ? 'Only works on this device — keep or delete'
-          : 'Likely broken — safe to delete';
-    chip.setAttribute('aria-pressed', String(brokenFilterTier === t));
-    chip.addEventListener('click', () => {
-      brokenFilterTier = brokenFilterTier === t ? 'all' : t;
-      renderGrouped();
-    });
-    chipsRow.appendChild(chip);
-  });
-  body.appendChild(chipsRow);
-  // Global controls row — select/clear across visible tiers.
+  // Global controls row — select/clear across the whole bucket-scoped list.
   const controls = document.createElement('div');
   controls.className = 'empty-controls broken-controls';
   const countEl = document.createElement('span');
@@ -3168,11 +3124,9 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
   const groupsWrap = document.createElement('div');
   groupsWrap.className = 'broken-groups';
   body.appendChild(groupsWrap);
+  // Sync counts for the whole bucket-scoped list — no tier filter, all groups shown.
   function syncCounts(): void {
-    const visible = (finding.items || []).filter(
-      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
-    );
-    const avail = visible.filter((it) => !excluded.has(it.id));
+    const avail = (finding.items || []).filter((it) => !excluded.has(it.id));
     const eff = avail.length;
     countEl.textContent = `${eff} of ${finding.count} selected`;
     deleteSelected.textContent = `Delete selected (${eff})`;
@@ -3181,24 +3135,11 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
     // Keep master indeterminate in sync with per-row selection without disabling rows.
     syncBrokenMasterState(body, finding, excluded, countEl);
   }
+  // Render all risk tiers together from the single Analyze bucket scope.
   function renderGrouped(): void {
-    // Refresh chip active states.
-    const chips = Array.from(chipsRow.querySelectorAll('.broken-chip')) as HTMLButtonElement[];
-    chips.forEach((c) => {
-      const isAll = c.textContent?.startsWith('All');
-      if (isAll) {
-        c.classList.toggle('is-active', brokenFilterTier === 'all');
-        c.setAttribute('aria-pressed', String(brokenFilterTier === 'all'));
-      } else {
-        const t = (c.className.match(/broken-chip--(\S+)/)?.[1] || '') as BrokenTier;
-        c.classList.toggle('is-active', brokenFilterTier === t);
-        c.setAttribute('aria-pressed', String(brokenFilterTier === t));
-      }
-    });
     groupsWrap.innerHTML = '';
     const grouped = groupBrokenItems(finding.items || []);
     BROKEN_TIER_ORDER.forEach((tier) => {
-      if (brokenFilterTier !== 'all' && brokenFilterTier !== tier) return;
       const list = grouped.get(tier) || [];
       if (!list.length) return;
       const meta = BROKEN_TIER_META[tier];
@@ -3396,10 +3337,8 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
     refreshLocalCleanupPreview();
   }
   selectAll.addEventListener('click', () => {
-    const visible = (finding.items || []).filter(
-      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
-    );
-    visible.forEach((it) => excluded.delete(it.id));
+    // Select all across every tier — Analyze bucket is the only scope.
+    (finding.items || []).forEach((it) => excluded.delete(it.id));
     const master = body
       .closest('.finding')
       ?.querySelector('.finding-check') as HTMLInputElement | null;
@@ -3407,17 +3346,14 @@ function appendBrokenControls(body: HTMLElement, finding: AuditFinding): void {
     syncAll();
   });
   clearAll.addEventListener('click', () => {
-    const visible = (finding.items || []).filter(
-      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
-    );
-    visible.forEach((it) => excluded.add(it.id));
+    // Clear selection across every tier — Analyze bucket is the only scope.
+    (finding.items || []).forEach((it) => excluded.add(it.id));
     syncAll();
   });
   deleteSelected.addEventListener('click', () => {
-    const visible = (finding.items || []).filter(
-      (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
+    const ids = new Set(
+      (finding.items || []).filter((it) => !excluded.has(it.id)).map((it) => it.id),
     );
-    const ids = new Set(visible.filter((it) => !excluded.has(it.id)).map((it) => it.id));
     const ops = (finding.sampleOps || []).filter(
       (op: ChatOp) =>
         op.op === 'delete_bookmark' && ids.has((op as { bookmarkId: string }).bookmarkId),
@@ -3692,13 +3628,11 @@ function renderFindings(audit: BookmarkAudit): void {
       // Sync per-folder checkboxes so unchecking the card disables row-level controls.
       if (f.kind === 'broken') {
         // Broken uses derived master (per-row is source of truth) — never disable rows.
-        // Master toggles all visible tiers, and indeterminate reflects partial selection.
+        // Master toggles all tiers in the chosen Analyze bucket, indeterminate when partial.
         const cardEl = chk.closest('.finding') as HTMLElement | null;
         if (cardEl) {
           const ex = excludedFor(f.kind);
-          const visible = (f.items || []).filter(
-            (it) => brokenFilterTier === 'all' || brokenTierForItem(it) === brokenFilterTier,
-          );
+          const visible = f.items || [];
           if (chk.checked) {
             visible.forEach((it) => ex.delete(it.id));
             cardEl.querySelectorAll('.broken-row').forEach((r) => {
