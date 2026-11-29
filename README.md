@@ -44,7 +44,6 @@ Deterministic scan of the live bookmark tree (no model needed).
   - Untitled / generic titles
   - Broken / risky URLs triaged into three tiers: `unsafe` (`javascript:`/`data:`), `device-only` (`chrome://`, `file://`, `localhost`, non-http), `broken` (unparsable/missing host)
   - Tracking params (cleaned to `newUrl`)
-  - Long titles (>90 chars)
   - Deep nesting (depth > 3)
   - Top domains (top 8 with %)
 - **Suggested next steps** ordered list from findings.
