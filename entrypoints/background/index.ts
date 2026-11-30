@@ -1,4 +1,5 @@
 /* MV3 service worker: capture, dedupe, auto-move, verify plumbing. */
+import { showCaptureErrorToast } from '../../lib/verify_overlay';
 import { captureActiveTab } from './capture';
 import { onMessage } from './messages';
 import { ensureDefaults, notifyPanel } from './storage';
@@ -12,8 +13,20 @@ export default defineBackground(() => {
     ensureDefaults().catch(() => {});
   });
   // chrome.commands implements the user-configured shortcut (default Ctrl/Cmd+Shift+S).
+  // Suggested keys must be confirmed at chrome://extensions/shortcuts before they fire.
   chrome.commands.onCommand.addListener((command: string) => {
-    if (command === 'capture-tab') captureActiveTab().catch(() => {});
+    if (command === 'capture-tab')
+      captureActiveTab().catch((e: Error) => {
+        // Surface shortcut failures instead of swallowing them silently.
+        const message = e && e.message ? e.message : 'capture failed';
+        console.error('[Smart Bookmarks Manager] capture-tab failed:', e);
+        // chrome.tabs.query with "tabs" permission gives the tab id for the error toast.
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const tabId = tabs && tabs[0] ? tabs[0].id : undefined;
+          if (typeof tabId === 'number') void showCaptureErrorToast(tabId, message);
+        });
+        notifyPanel();
+      });
   });
   // chrome.sidePanel.open shows the panel from the toolbar button; needs sidePanel permission.
   chrome.action.onClicked.addListener((tab: chrome.tabs.Tab) => {

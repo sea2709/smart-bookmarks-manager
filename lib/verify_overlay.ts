@@ -292,6 +292,63 @@ export function showVerifyToast(tabId: number, pending: PendingVerification): Pr
     .catch(() => undefined);
 }
 
+/* Render a capture-failure toast; runs in the tab via chrome.scripting, self-contained. */
+/* chrome.scripting.executeScript runs this in the tab; must stay self-contained (no closures/imports). */
+export function renderCaptureErrorToast(message: string): void {
+  try {
+    const HOST_ID = 'sbm-verify-host';
+    let host = document.getElementById(HOST_ID);
+    if (!host) {
+      host = document.createElement('div');
+      host.id = HOST_ID;
+      (document.body || document.documentElement).appendChild(host);
+    }
+    let shadow = host.shadowRoot;
+    if (!shadow) shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<style>' +
+      ':host{all:initial;display:block;position:fixed;bottom:16px;right:16px;z-index:2147483647;}' +
+      '.card{all:initial;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;max-width:360px;min-width:280px;' +
+      'background:#fff;border:1px solid #b3261e;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);' +
+      'padding:12px;color:#1a1d21;font:13px/1.5 system-ui,sans-serif;}' +
+      '.title{font-weight:700;font-size:13px;}' +
+      '.msg{color:#b3261e;font-size:12px;word-break:break-word;}' +
+      '.dismiss{all:revert;align-self:flex-start;background:transparent;border:1px solid #dadce0;border-radius:6px;padding:2px 7px;' +
+      'font:12px system-ui,sans-serif;color:#5f6368;cursor:pointer;}' +
+      '</style>' +
+      '<div class="card" role="alert">' +
+      '<div class="title">⚠ Capture failed</div>' +
+      '<div class="msg" data-testid="capture-error"></div>' +
+      '<button class="dismiss" data-testid="close">Dismiss</button>' +
+      '</div>';
+    const msgEl = shadow.querySelector('[data-testid="capture-error"]') as HTMLElement | null;
+    if (msgEl) msgEl.textContent = String(message || 'capture failed');
+    const closeBtn = shadow.querySelector('[data-testid="close"]') as HTMLButtonElement | null;
+    const dismiss = (): void => {
+      try {
+        const h = document.getElementById(HOST_ID);
+        if (h) h.remove();
+      } catch {
+        /* ignore */
+      }
+    };
+    if (closeBtn) closeBtn.addEventListener('click', dismiss);
+  } catch {
+    /* toast failure must never break capture */
+  }
+}
+
+/* Inject the capture-failure toast into a tab; no-op on restricted pages. */
+// Shows why the shortcut did nothing instead of swallowing the error.
+export function showCaptureErrorToast(tabId: number, message: string): Promise<void> {
+  if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();
+  // chrome.scripting runs the error toast in the tab; fails quietly on restricted pages.
+  return chrome.scripting
+    .executeScript({ target: { tabId: tabId }, func: renderCaptureErrorToast, args: [message] })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
 /* Remove the verify toast from a tab; used after undo/keep from the panel, if ever needed. */
 export function hideVerifyToast(tabId: number): Promise<void> {
   if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();

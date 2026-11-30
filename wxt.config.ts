@@ -39,7 +39,15 @@ export default defineConfig({
     version: '0.1.0',
     description:
       'Prompt-driven bookmark categories with Muse Ember. Shortcut captures the active tab, auto-sorts, then verifies.',
-    permissions: ['bookmarks', 'storage', 'sidePanel', 'commands', 'activeTab', 'scripting'],
+    permissions: [
+      'bookmarks',
+      'storage',
+      'sidePanel',
+      'commands',
+      'activeTab',
+      'scripting',
+      'tabs',
+    ],
     host_permissions: ['https://*/*'],
     // Icons copied from variant-c into public/ so they ship with the extension.
     // chrome.bookmarks / chrome.storage are not used here; these are static MV3 manifest icons.
