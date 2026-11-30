@@ -29,6 +29,19 @@ export interface VerifyToastPayload {
 /* chrome.scripting.executeScript runs this in the tab; must stay self-contained (no closures/imports). */
 export function removeVerifyToast(): void {
   try {
+    // Clear pending auto-dismiss timers so a removed toast never fires later.
+    try {
+      const w = window as unknown as {
+        __sbmVerifyTimer?: number | null;
+        __sbmErrorTimer?: number | null;
+      };
+      if (w.__sbmVerifyTimer != null) window.clearTimeout(w.__sbmVerifyTimer);
+      if (w.__sbmErrorTimer != null) window.clearTimeout(w.__sbmErrorTimer);
+      w.__sbmVerifyTimer = null;
+      w.__sbmErrorTimer = null;
+    } catch {
+      /* ignore */
+    }
     const host = document.getElementById('sbm-verify-host');
     if (host) host.remove();
   } catch {
@@ -42,6 +55,35 @@ export function removeVerifyToast(): void {
 export function renderVerifyToast(payload: VerifyToastPayload, css: string): void {
   try {
     const HOST_ID = 'sbm-verify-host';
+    // Reset the 15s auto-dismiss window when the toast refreshes.
+    let autoTimer: number | null = null;
+    const clearAutoTimer = (): void => {
+      try {
+        if (autoTimer != null) window.clearTimeout(autoTimer);
+        autoTimer = null;
+      } catch {
+        /* ignore */
+      }
+      try {
+        const w = window as unknown as { __sbmVerifyTimer?: number | null };
+        if (w.__sbmVerifyTimer != null) window.clearTimeout(w.__sbmVerifyTimer);
+        w.__sbmVerifyTimer = null;
+      } catch {
+        /* ignore */
+      }
+    };
+    // Arm the 15s auto-dismiss; the action fires as Keep like Esc/✕.
+    const armAutoTimer = (onFire: () => void): void => {
+      clearAutoTimer();
+      try {
+        autoTimer = window.setTimeout(onFire, 15000);
+        const w = window as unknown as { __sbmVerifyTimer?: number | null };
+        w.__sbmVerifyTimer = autoTimer;
+      } catch {
+        /* ignore */
+      }
+    };
+    clearAutoTimer();
     let host = document.getElementById(HOST_ID);
     if (!host) {
       host = document.createElement('div');
@@ -188,6 +230,8 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     // Dismiss-only for duplicates: clears the stored pending ticket via chrome.runtime and tears down the toast.
     // No Keep/Undo UI is shown because nothing was moved; this silently acknowledges the duplicate.
     const dismissDuplicate = (): void => {
+      // No-op the pending auto-dismiss so it never fires after a manual dismiss.
+      clearAutoTimer();
       try {
         // chrome.runtime.sendMessage talks to the MV3 service worker to clear the pending ticket.
         const p = chrome.runtime.sendMessage({ type: 'KEEP_PENDING' }) as
@@ -231,6 +275,8 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
       } catch {
         /* ignore */
       }
+      // Duplicate toast auto-dismisses after 15s (clears the pending ticket like ✕/Esc).
+      armAutoTimer(() => dismissDuplicate());
       return;
     }
     // Send Keep/Undo to background and tear down the toast; failures surface inline.
@@ -240,6 +286,8 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
       if (viewMoreBtn) viewMoreBtn.disabled = true;
       if (closeBtn) closeBtn.disabled = true;
       const done = (): void => {
+        // No-op the pending auto-dismiss so it never fires after a manual Keep/Undo.
+        clearAutoTimer();
         try {
           const h = document.getElementById(HOST_ID);
           if (h) h.remove();
@@ -291,7 +339,7 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     if (undoBtn) undoBtn.addEventListener('click', () => act('UNDO_PENDING'));
     if (viewMoreBtn) viewMoreBtn.addEventListener('click', openPanel);
     if (closeBtn) closeBtn.addEventListener('click', () => act('KEEP_PENDING'));
-    // Esc keeps; the toast stays until the user acts or navigates away.
+    // Esc keeps; the toast auto-dismisses as Keep after 15s if the user never acts.
     const onEscGlobal = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -314,6 +362,11 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     } catch {
       /* ignore */
     }
+    // Auto-dismiss as Keep after 15s; skip if a Keep/Undo click is already in flight.
+    armAutoTimer(() => {
+      if (keepBtn && keepBtn.disabled) return;
+      act('KEEP_PENDING');
+    });
   } catch {
     /* toast failure must never break capture */
   }
@@ -381,7 +434,19 @@ export function renderCaptureErrorToast(message: string, css: string): void {
     card.append(titleEl, msgEl, closeBtn);
     // Replace prior toast contents; shadow holds only this toast.
     shadow.replaceChildren(style, card);
+    // Reset the 15s auto-dismiss window when the error toast refreshes.
+    const clearErrorTimer = (): void => {
+      try {
+        const w = window as unknown as { __sbmErrorTimer?: number | null };
+        if (w.__sbmErrorTimer != null) window.clearTimeout(w.__sbmErrorTimer);
+        w.__sbmErrorTimer = null;
+      } catch {
+        /* ignore */
+      }
+    };
+    clearErrorTimer();
     const dismiss = (): void => {
+      clearErrorTimer();
       try {
         const h = document.getElementById(HOST_ID);
         if (h) h.remove();
@@ -390,6 +455,13 @@ export function renderCaptureErrorToast(message: string, css: string): void {
       }
     };
     if (closeBtn) closeBtn.addEventListener('click', dismiss);
+    // Error toast auto-dismisses after 15s.
+    try {
+      const w = window as unknown as { __sbmErrorTimer?: number | null };
+      w.__sbmErrorTimer = window.setTimeout(() => dismiss(), 15000);
+    } catch {
+      /* ignore */
+    }
   } catch {
     /* toast failure must never break capture */
   }

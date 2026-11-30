@@ -600,7 +600,10 @@ async function restoreNode(snapshot: ChromeBookmarkNode, parentId: string): Prom
 
 /* ---------- Toast + undo ---------- */
 
-// Show a toast with an optional Undo action; stays visible until the user closes it.
+// Auto-dismiss timer for the undo toast; cleared on dismiss and reset on each show.
+let toastTimer: number | null = null;
+
+// Show a toast with an optional Undo action; auto-hides after 15s unless closed earlier.
 function showToast(message: string, onUndo?: () => void): void {
   const toast = $('undoToast') as HTMLElement | null;
   const msg = $('toastMessage') as HTMLElement | null;
@@ -608,6 +611,9 @@ function showToast(message: string, onUndo?: () => void): void {
   if (!toast || !msg || !undoBtn) return;
   msg.textContent = message;
   toast.hidden = false;
+  // Restart the 15s auto-dismiss window on each new toast.
+  if (toastTimer != null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => hideToast(), 15000);
   // Swap the click handler per toast instead of stacking listeners.
   const fresh = undoBtn.cloneNode(true) as HTMLButtonElement;
   undoBtn.parentNode?.replaceChild(fresh, undoBtn);
@@ -622,8 +628,12 @@ function showToast(message: string, onUndo?: () => void): void {
   }
 }
 
-// Hide the toast; the user dismisses it with ✕ or after Undo.
+// Hide the toast; the user dismisses it with ✕, after Undo, or after 15s.
 function hideToast(): void {
+  if (toastTimer != null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
   const toast = $('undoToast') as HTMLElement | null;
   if (toast) toast.hidden = true;
 }
@@ -5553,7 +5563,7 @@ function bind(): void {
   // Tree keyboard navigation.
   const treeEl = $('bookmarkTree') as HTMLElement | null;
   if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
-  // Undo toast: the ✕ button is the only way to dismiss it (no auto-dismiss).
+  // Undo toast: ✕ dismisses it now; otherwise it auto-hides after 15s.
   const toastCloseBtn = $('toastCloseBtn') as HTMLButtonElement | null;
   if (toastCloseBtn) toastCloseBtn.addEventListener('click', hideToast);
   // Dialogs: create-folder + delete-confirm.

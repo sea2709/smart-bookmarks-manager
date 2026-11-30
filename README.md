@@ -53,7 +53,7 @@ Deterministic scan of the live bookmark tree (no model needed).
 
 ### Verify placement (in-page toast)
 
-- After a capture auto-move, an in-page toast on the captured page shows `Saved “Title” → {folder}` with reason/source and **Keep / Undo** (`Esc` or dismiss = Keep). The toast stays until you Keep/Undo or navigate away. Verification stays in context instead of a side-panel card.
+- After a capture auto-move, an in-page toast on the captured page shows `Saved “Title” → {folder}` with reason/source and **Keep / Undo** (`Esc` or dismiss = Keep). The toast auto-dismisses as Keep after 15s if you never act. Verification stays in context instead of a side-panel card.
 - Organizing lives in **Bookmark chat** — ask it to create, move, or rename folders and bookmarks; review the preview before applying.
 - Restricted pages (`chrome://`, Web Store) cannot host the toast; the bookmark still stays put.
 
