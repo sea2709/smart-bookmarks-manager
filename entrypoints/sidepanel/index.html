@@ -8,6 +8,14 @@
   </head>
   <body>
     <main class="panel">
+      <!-- Muse Ember key warning: shown at the top until a key is saved in Options. -->
+      <div id="apiKeyWarning" class="api-warning" hidden role="alert">
+        <span class="api-warning-text"
+          >⚠️ No Muse Ember API key — capture and chat use rule-based fallback.</span
+        >
+        <button id="apiKeyWarningBtn" type="button">Add API key</button>
+      </div>
+
       <!-- Section 1: Browse bookmarks hierarchy + Bookmark chat merged — single bucket drives both. -->
       <details class="section" id="browseSection" open>
         <summary class="section-header">

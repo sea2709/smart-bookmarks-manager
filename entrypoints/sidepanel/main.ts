@@ -5213,6 +5213,18 @@ function refreshPending(): void {
   });
 }
 
+// Show the top warning when no Muse Ember API key is stored; hides once a key is saved.
+function refreshApiKeyWarning(): void {
+  const banner = $('apiKeyWarning') as HTMLElement | null;
+  if (!banner) return;
+  // chrome.storage.local reads the local-only key; empty/whitespace means not configured.
+  chrome.storage.local.get([K.apiKey], (result: { [key: string]: unknown }) => {
+    if (chrome.runtime.lastError) return;
+    const key = result && typeof result[K.apiKey] === 'string' ? (result[K.apiKey] as string) : '';
+    banner.hidden = key.trim().length > 0;
+  });
+}
+
 // Keyboard + roving-focus navigation for the tree (WAI-ARIA tree pattern).
 function handleTreeKeydown(e: KeyboardEvent): void {
   const target = e.target as HTMLElement;
@@ -5361,6 +5373,10 @@ function handleOverlayGlobalKeydown(e: KeyboardEvent): void {
 // Wire all buttons to background calls; organizing lives in Bookmark chat, verify lives here.
 function bind(): void {
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
+  // API-key warning button opens the Options page to save a key.
+  $('apiKeyWarningBtn').addEventListener('click', openOptionsPage);
+  // Recheck the warning when the panel regains focus (e.g. after saving in Options).
+  window.addEventListener('focus', refreshApiKeyWarning);
   const toggleBtn = $('toggleChatBtn') as HTMLButtonElement | null;
   if (toggleBtn) toggleBtn.addEventListener('click', () => toggleChatOverlay());
   const closeBtn = $('closeChatBtn') as HTMLButtonElement | null;
@@ -5788,6 +5804,7 @@ function bind(): void {
   chrome.storage.onChanged.addListener(
     (changes: { [key: string]: chrome.storage.StorageChange }, area: string) => {
       if (area === 'local' && changes[K.pending]) refreshPending();
+      if (area === 'local' && changes[K.apiKey]) refreshApiKeyWarning();
     },
   );
 }
@@ -5795,6 +5812,7 @@ function bind(): void {
 // Initial load: fill categories/verify + hierarchy + empty chat, then enable the buttons.
 refreshCategories();
 refreshPending();
+refreshApiKeyWarning();
 refreshTree();
 bind();
 syncUnifiedBucketUI();
