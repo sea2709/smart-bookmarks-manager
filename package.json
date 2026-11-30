@@ -1,5 +1,5 @@
 {
-  "name": "smart-bookmarks",
+  "name": "smart-bookmarks-manager",
   "version": "0.1.0",
   "private": true,
   "description": "Prompt-driven bookmark categories with Muse Ember. Chrome MV3 extension.",

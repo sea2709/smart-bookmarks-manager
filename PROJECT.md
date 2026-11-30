@@ -1,10 +1,10 @@
-# Smart Bookmarks — PROJECT
+# Smart Bookmarks Manager — PROJECT
 
 Status: **Draft**
 
 ## Goal
 
-Build a Chrome extension named Smart Bookmarks that helps users manage bookmarks with Muse Ember support: prompt-driven create/edit/move of categories, prompt-driven organize of existing bookmarks, and shortcut-key capture that auto-sorts a new bookmark and verifies placement with the user.
+Build a Chrome extension named Smart Bookmarks Manager that helps users manage bookmarks with Muse Ember support: prompt-driven create/edit/move of categories, prompt-driven organize of existing bookmarks, and shortcut-key capture that auto-sorts a new bookmark and verifies placement with the user.
 
 ## Non-Goals
 

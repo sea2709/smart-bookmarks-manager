@@ -1,4 +1,4 @@
-# Smart Bookmarks
+# Smart Bookmarks Manager
 
 Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks to organize them, verify placement, and audit — all from the side panel, with rule-based fallback when offline.
 

@@ -1,4 +1,4 @@
-// WXT config for Smart Bookmarks: manifest and build settings for the Chrome extension.
+// WXT config for Smart Bookmarks Manager: manifest and build settings for the Chrome extension.
 // API base URL and model are build-time env vars
 // (WXT_API_BASE_URL / VITE_API_BASE_URL and WXT_MUSE_MODEL / VITE_MUSE_MODEL);
 // WXT/Vite bakes them into the bundle via import.meta.env at build time.
@@ -35,14 +35,14 @@ export default defineConfig({
     },
   }),
   manifest: {
-    name: 'Smart Bookmarks',
+    name: 'Smart Bookmarks Manager',
     version: '0.1.0',
     description:
       'Prompt-driven bookmark categories with Muse Ember. Shortcut captures the active tab, auto-sorts, then verifies.',
     permissions: ['bookmarks', 'storage', 'sidePanel', 'commands', 'activeTab', 'scripting'],
     host_permissions: ['https://*/*'],
     action: {
-      default_title: 'Smart Bookmarks',
+      default_title: 'Smart Bookmarks Manager',
     },
     commands: {
       'capture-tab': {

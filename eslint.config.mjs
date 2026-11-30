@@ -1,4 +1,4 @@
-// ESLint flat config for Smart Bookmarks (Chrome MV3, TypeScript).
+// ESLint flat config for Smart Bookmarks Manager (Chrome MV3, TypeScript).
 // Covers side-panel DOM, background service worker, and bundled lib modules.
 // Formatting handled by Prettier via eslint-config-prettier.
 import eslint from '@eslint/js';

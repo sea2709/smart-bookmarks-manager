@@ -1,5 +1,5 @@
 // Demo seeder: creates many random bookmarks + folders for testing/demo on empty profiles only.
-// Uses chrome.bookmarks so the Smart Bookmarks UI sees realistic data without hitting the network.
+// Uses chrome.bookmarks so the Smart Bookmarks Manager UI sees realistic data without hitting the network.
 type DemoOptions = {
   count?: number;
   folderCount?: number;
