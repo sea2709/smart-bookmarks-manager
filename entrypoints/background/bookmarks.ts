@@ -150,11 +150,25 @@ export function flattenFolderOptions(
   return out;
 }
 
-// Move a bookmark or folder to a new parent folder.
-// chrome.bookmarks.move re-parents the node; for hierarchy browser drag-drop and dropdown.
-export function moveBookmarkNode(bookmarkId: string, newParentId: string): Promise<void> {
+// Move a bookmark/folder to a new parent and/or a new sibling position.
+// chrome.bookmarks.move takes { parentId?, index? }: parentId re-parents, index sets the 0-based slot.
+// Omit parentId to reorder within the current folder; omit index to append to the end.
+export function moveBookmarkNode(
+  bookmarkId: string,
+  newParentId?: string,
+  index?: number,
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    chrome.bookmarks.move(bookmarkId, { parentId: newParentId }, () => {
+    const destination: chrome.bookmarks.MoveDestination = {};
+    if (newParentId) destination.parentId = newParentId;
+    if (index !== undefined) {
+      if (!Number.isInteger(index) || index < 0)
+        return reject(new Error('invalid move index: ' + index));
+      destination.index = index;
+    }
+    if (!destination.parentId && destination.index === undefined)
+      return reject(new Error('move needs a destination or index'));
+    chrome.bookmarks.move(bookmarkId, destination, () => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       resolve();
     });
@@ -249,11 +263,23 @@ export function buildChatSnapshot(
   tree: ChromeBookmarkNode[],
   bucket: AuditBucket = 'all',
 ): {
-  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
+  folders: {
+    id: string;
+    title: string;
+    path: string;
+    index?: number;
+    bucket?: 'account' | 'device';
+  }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo: DuplicateInfo;
 } {
-  const folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[] = [];
+  const folders: {
+    id: string;
+    title: string;
+    path: string;
+    index?: number;
+    bucket?: 'account' | 'device';
+  }[] = [];
   const bookmarks: BookmarkSummary[] = [];
   const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
@@ -264,7 +290,13 @@ export function buildChatSnapshot(
   const walk = (node: ChromeBookmarkNode, path: string): void => {
     if (isFolder(node) && node.id !== '0') {
       const next = path ? path + ' / ' + node.title : node.title;
-      folders.push({ id: node.id, title: node.title, path: next, bucket: bucketOf.get(node.id) });
+      folders.push({
+        id: node.id,
+        title: node.title,
+        path: next,
+        index: node.index,
+        bucket: bucketOf.get(node.id),
+      });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (n_type_isBookmark(node)) {
       const bm: BookmarkSummary = {

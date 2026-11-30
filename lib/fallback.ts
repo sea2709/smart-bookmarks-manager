@@ -360,8 +360,68 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     return { answer: `Could not find "${fromQ}".`, actions: [], source: 'fallback' };
   }
 
-  // ---- MOVE BOOKMARK: move [bookmark] X to [folder] Y ----
-  m = msg.match(/^move (?:bookmark )?["']?(.+?)["']? to (?:folder )?["']?(.+?)["']?$/i);
+  // ---- REORDER: move [kind] X to position N / index N / top ----
+  m = msg.match(
+    /^move (?:(folder|bookmark)\s+)?["']?(.+?)["']? to (?:the )?(?:(position|index|slot)\s+(\d+)|(top|first))$/i,
+  );
+  if (m) {
+    const kindHint = (m[1] || '').toLowerCase();
+    const targetQ = cleanQuery(m[2]);
+    // Groups: 1=kind, 2=name, 3=position|index|slot, 4=digits, 5=top|first.
+    const index = m[5] ? 0 : parseInt(m[4], 10);
+    if (kindHint === 'bookmark') {
+      const b = findBookmark(bookmarks, targetQ);
+      if (!b)
+        return { answer: `Could not find bookmark "${targetQ}".`, actions: [], source: 'fallback' };
+      actions.push({ op: 'move_bookmark', bookmarkId: b.id, index });
+      return {
+        answer: `Ready to reorder bookmark "${b.title}" to position ${index}. Review and apply.`,
+        actions,
+        source: 'fallback',
+      };
+    }
+    if (kindHint === 'folder') {
+      const f = findFolder(folders, targetQ);
+      if (!f)
+        return { answer: `Could not find folder "${targetQ}".`, actions: [], source: 'fallback' };
+      actions.push({ op: 'move_folder', folderId: f.id, index });
+      return {
+        answer: `Ready to reorder folder "${f.title}" to position ${index}. Review and apply.`,
+        actions,
+        source: 'fallback',
+      };
+    }
+    const b = findBookmark(bookmarks, targetQ);
+    const f = findFolder(folders, targetQ);
+    if (b && !f) {
+      actions.push({ op: 'move_bookmark', bookmarkId: b.id, index });
+      return {
+        answer: `Ready to reorder bookmark "${b.title}" to position ${index}. Review and apply.`,
+        actions,
+        source: 'fallback',
+      };
+    }
+    if (f && !b) {
+      actions.push({ op: 'move_folder', folderId: f.id, index });
+      return {
+        answer: `Ready to reorder folder "${f.title}" to position ${index}. Review and apply.`,
+        actions,
+        source: 'fallback',
+      };
+    }
+    if (f && b)
+      return {
+        answer: `"${targetQ}" matches both a folder and a bookmark. Say "move folder ${targetQ} to position ..." or "move bookmark ${targetQ} to position ..."`,
+        actions: [],
+        source: 'fallback',
+      };
+    return { answer: `Could not find "${targetQ}".`, actions: [], source: 'fallback' };
+  }
+
+  // ---- MOVE BOOKMARK: move [bookmark] X to [folder] Y [at position N] ----
+  m = msg.match(
+    /^move (?:bookmark )?["']?(.+?)["']? to (?:folder )?["']?(.+?)["']?(?: at (?:position|index|slot) (\d+))?$/i,
+  );
   if (m && !/folder\s+.+\s+to/i.test(msg)) {
     const fromQ = cleanQuery(m[1]);
     const toQ = cleanQuery(m[2]);
@@ -372,9 +432,11 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
         actions: [],
         source: 'fallback',
       };
+    // Optional trailing "at position N" places the item at that sibling slot.
+    const index = m[3] ? parseInt(m[3], 10) : undefined;
     const b = findBookmark(bookmarks, fromQ);
     if (b) {
-      actions.push({ op: 'move_bookmark', bookmarkId: b.id, toFolderId: toFolder.id });
+      actions.push({ op: 'move_bookmark', bookmarkId: b.id, toFolderId: toFolder.id, index });
       return {
         answer: `Ready to move bookmark "${b.title}" to folder "${toFolder.title}". Review and apply.`,
         actions,
@@ -383,7 +445,7 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     }
     const f = findFolder(folders, fromQ);
     if (f) {
-      actions.push({ op: 'move_folder', folderId: f.id, toFolderId: toFolder.id });
+      actions.push({ op: 'move_folder', folderId: f.id, toFolderId: toFolder.id, index });
       return {
         answer: `Ready to move folder "${f.title}" into "${toFolder.title}". Review and apply.`,
         actions,
@@ -397,8 +459,10 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     };
   }
 
-  // ---- MOVE FOLDER: move folder X to folder Y ----
-  m = msg.match(/^move folder ["']?(.+?)["']? to (?:folder )?["']?(.+?)["']?$/i);
+  // ---- MOVE FOLDER: move folder X to folder Y [at position N] ----
+  m = msg.match(
+    /^move folder ["']?(.+?)["']? to (?:folder )?["']?(.+?)["']?(?: at (?:position|index|slot) (\d+))?$/i,
+  );
   if (m) {
     const from = findFolder(folders, cleanQuery(m[1]));
     const to = findFolder(folders, cleanQuery(m[2]));
@@ -410,7 +474,9 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
         actions: [],
         source: 'fallback',
       };
-    actions.push({ op: 'move_folder', folderId: from.id, toFolderId: to.id });
+    // Optional trailing "at position N" places the item at that sibling slot.
+    const index = m[3] ? parseInt(m[3], 10) : undefined;
+    actions.push({ op: 'move_folder', folderId: from.id, toFolderId: to.id, index });
     return {
       answer: `Ready to move folder "${from.title}" into "${to.title}". Review and apply.`,
       actions,
@@ -481,7 +547,7 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
       return { answer, actions: [], source: 'fallback' };
     }
     return {
-      answer: `Offline mode. I can still handle simple commands: "create folder X", "create bookmark T at https://...", "rename X to Y", "move X to Y", "delete bookmark X". Or ask questions like "how many bookmarks in X?" or "list folders". Connect Muse Ember for full natural language — your message was: "${msg}"`,
+      answer: `Offline mode. I can still handle simple commands: "create folder X", "create bookmark T at https://...", "rename X to Y", "move X to Y", "move X to position 2", "delete bookmark X". Or ask questions like "how many bookmarks in X?" or "list folders". Connect Muse Ember for full natural language — your message was: "${msg}"`,
       actions: [],
       source: 'fallback',
     };

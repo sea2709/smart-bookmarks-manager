@@ -50,13 +50,15 @@ export function applyChatPlan(
           applied++;
         } else if (op.op === 'move_folder') {
           const toId = resolveFolderId(op, createdByClient);
-          if (!toId) throw new Error('move_folder missing destination');
-          await moveBookmarkNode(op.folderId, toId);
+          // No destination means a same-parent reorder; an index is then required.
+          if (!toId && op.index === undefined) throw new Error('move_folder missing destination');
+          await moveBookmarkNode(op.folderId, toId, op.index);
           applied++;
         } else if (op.op === 'move_bookmark') {
           const toId = resolveFolderId(op, createdByClient);
-          if (!toId) throw new Error('move_bookmark missing destination');
-          await moveBookmarkNode(op.bookmarkId, toId);
+          // No destination means a same-parent reorder; an index is then required.
+          if (!toId && op.index === undefined) throw new Error('move_bookmark missing destination');
+          await moveBookmarkNode(op.bookmarkId, toId, op.index);
           applied++;
         } else if (op.op === 'rename_bookmark') {
           const patch: { title?: string; url?: string } = {};

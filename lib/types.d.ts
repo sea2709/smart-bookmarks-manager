@@ -68,6 +68,8 @@ interface ChatMoveBookmarkOp {
   bookmarkId: string;
   toFolderId?: string;
   toFolderRef?: string;
+  /* 0-based position within destination (or current) folder; omitted = append to end. */
+  index?: number;
 }
 interface ChatRenameBookmarkOp {
   op: 'rename_bookmark';
@@ -80,6 +82,8 @@ interface ChatMoveFolderOp {
   folderId: string;
   toFolderId?: string;
   toFolderRef?: string;
+  /* 0-based position within destination (or current) folder; omitted = append to end. */
+  index?: number;
 }
 interface ChatCreateBookmarkOp {
   op: 'create_bookmark';
@@ -352,7 +356,13 @@ interface DuplicateInfo {
 interface PlanChatInput {
   history: BookmarkChatTurn[];
   userMessage: string;
-  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
+  folders: {
+    id: string;
+    title: string;
+    path: string;
+    index?: number;
+    bucket?: 'account' | 'device';
+  }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo?: DuplicateInfo;
   bucket?: AuditBucket;

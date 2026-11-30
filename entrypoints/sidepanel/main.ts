@@ -151,10 +151,13 @@ function directGetTree(): Promise<ChromeBookmarkNode[]> {
   });
 }
 
-// Move directly via chrome.bookmarks.move when background lacks the handler.
-function directMove(id: string, parentId: string): Promise<void> {
+// Move directly via chrome.bookmarks.move when background lacks the handler; parentId/index map to the API destination.
+function directMove(id: string, parentId?: string, index?: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    chrome.bookmarks.move(id, { parentId: parentId }, () => {
+    const destination: chrome.bookmarks.MoveDestination = {};
+    if (parentId) destination.parentId = parentId;
+    if (index !== undefined) destination.index = index;
+    chrome.bookmarks.move(id, destination, () => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       resolve();
     });
@@ -1556,11 +1559,23 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
 // Scoped to the active bucketFilter via filterTreeByBucket; duplicateInfo is precomputed on scoped full list before truncation.
 // Every entry is tagged with its bucket so duplicate grouping stays per-bucket even for 'all'.
 function buildChatSnapshot(): {
-  folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
+  folders: {
+    id: string;
+    title: string;
+    path: string;
+    index?: number;
+    bucket?: 'account' | 'device';
+  }[];
   bookmarks: BookmarkSummary[];
   duplicateInfo: DuplicateInfo;
 } {
-  const folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[] = [];
+  const folders: {
+    id: string;
+    title: string;
+    path: string;
+    index?: number;
+    bucket?: 'account' | 'device';
+  }[] = [];
   const bookmarks: BookmarkSummary[] = [];
   const bookmarksWithPath: (BookmarkSummary & { folderPath: string })[] = [];
   const isFolder = (n: ChromeBookmarkNode): boolean => {
@@ -1571,7 +1586,13 @@ function buildChatSnapshot(): {
   const walk = (node: ChromeBookmarkNode, path: string): void => {
     if (isFolder(node) && node.id !== '0') {
       const next = path ? path + ' / ' + node.title : node.title;
-      folders.push({ id: node.id, title: node.title, path: next, bucket: bucketOf.get(node.id) });
+      folders.push({
+        id: node.id,
+        title: node.title,
+        path: next,
+        index: node.index,
+        bucket: bucketOf.get(node.id),
+      });
       (node.children || []).forEach((c) => walk(c, next));
     } else if (!isFolder(node) && node.url) {
       const bm: BookmarkSummary = {
@@ -1651,14 +1672,29 @@ function describeChatOp(op: ChatOp): string {
   if (op.op === 'rename_folder')
     return 'Rename folder "' + displayTitleFor(op.folderId) + '" → "' + op.newName + '"';
   if (op.op === 'move_folder') {
-    const dest = (op as { toFolderId?: string; toFolderRef?: string }).toFolderId
-      ? displayTitleFor((op as { toFolderId?: string }).toFolderId || '')
-      : (op as { toFolderRef?: string }).toFolderRef || 'new folder';
-    return 'Move folder "' + displayPathFor(op.folderId) + '" into "' + dest + '"';
+    const destId = (op as { toFolderId?: string }).toFolderId;
+    const destRef = (op as { toFolderRef?: string }).toFolderRef;
+    // No destination means a same-parent reorder, so describe position only.
+    if (!destId && !destRef)
+      return (
+        'Reorder folder "' + displayPathFor(op.folderId) + '" to position ' + String(op.index ?? 0)
+      );
+    const dest = destId ? displayTitleFor(destId) : destRef || 'new folder';
+    const pos = op.index !== undefined ? ' at position ' + op.index : '';
+    return 'Move folder "' + displayPathFor(op.folderId) + '" into "' + dest + '"' + pos;
   }
   if (op.op === 'move_bookmark') {
+    // No destination means a same-parent reorder, so describe position only.
+    if (!op.toFolderId && !op.toFolderRef)
+      return (
+        'Reorder bookmark "' +
+        displayTitleFor(op.bookmarkId) +
+        '" to position ' +
+        String(op.index ?? 0)
+      );
     const dest = op.toFolderId ? displayTitleFor(op.toFolderId) : op.toFolderRef || 'new folder';
-    return 'Move bookmark "' + displayTitleFor(op.bookmarkId) + '" → "' + dest + '"';
+    const pos = op.index !== undefined ? ' at position ' + op.index : '';
+    return 'Move bookmark "' + displayTitleFor(op.bookmarkId) + '" → "' + dest + '"' + pos;
   }
   if (op.op === 'rename_bookmark') {
     const parts: string[] = [];
@@ -2135,13 +2171,15 @@ async function applyChatPlanDirect(
         applied++;
       } else if (op.op === 'move_folder') {
         const toId = resolveDirectFolderId(op, created);
-        if (!toId) throw new Error('move_folder missing destination');
-        await directMove(op.folderId, toId);
+        // No destination means a same-parent reorder; an index is then required.
+        if (!toId && op.index === undefined) throw new Error('move_folder missing destination');
+        await directMove(op.folderId, toId, op.index);
         applied++;
       } else if (op.op === 'move_bookmark') {
         const toId = resolveDirectFolderId(op, created);
-        if (!toId) throw new Error('move_bookmark missing destination');
-        await directMove(op.bookmarkId, toId);
+        // No destination means a same-parent reorder; an index is then required.
+        if (!toId && op.index === undefined) throw new Error('move_bookmark missing destination');
+        await directMove(op.bookmarkId, toId, op.index);
         applied++;
       } else if (op.op === 'rename_bookmark') {
         const patch: { title?: string; url?: string } = {};
