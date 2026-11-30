@@ -7,6 +7,7 @@ interface StorageKeys {
   readonly classifierPrompt: 'classifierPrompt';
   readonly pending: 'pendingVerification';
   readonly fallbackFolder: 'fallbackFolder';
+  readonly highlight: 'highlightBookmarkId';
 }
 
 /* Folder as the classifier sees it; includes nested folders via path. */
@@ -173,6 +174,8 @@ interface StoredSettings {
   classifierPrompt?: string;
   fallbackFolder?: string;
   pendingVerification?: PendingVerification | null;
+  /* One-shot highlight id set by "View more"; side panel consumes and clears it. */
+  highlightBookmarkId?: string | null;
 }
 
 /* Folder entry in the flattened hierarchy list used for Move-to dropdowns. */
@@ -311,11 +314,14 @@ type PanelRequest =
       bucket?: AuditBucket;
     }
   | { type: 'APPLY_CHAT_PLAN'; plan: BookmarkChatPlan }
-  | { type: 'RUN_AUDIT'; bucket?: AuditBucket };
+  | { type: 'RUN_AUDIT'; bucket?: AuditBucket }
+  | { type: 'OPEN_PANEL_HIGHLIGHT'; bookmarkId: string };
 
 /* Background -> panel notification after capture/verify changes pending state. */
 interface BackgroundNotification {
-  type: 'PENDING_UPDATED' | 'TREE_CHANGED' | 'BOOKMARKS_CHANGED';
+  type: 'PENDING_UPDATED' | 'TREE_CHANGED' | 'BOOKMARKS_CHANGED' | 'HIGHLIGHT_BOOKMARK';
+  /* Bookmark to reveal when type is HIGHLIGHT_BOOKMARK. */
+  bookmarkId?: string;
 }
 
 /* Single reply envelope for every panel request; payload fields are optional. */

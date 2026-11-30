@@ -35,9 +35,14 @@ export function ensureDefaults(): Promise<Record<string, string>> {
 }
 
 // Tell the side panel to re-read pending state; harmless when the panel is closed.
-export function notifyPanel(type: BackgroundNotification['type'] = 'PENDING_UPDATED'): void {
+export function notifyPanel(
+  type: BackgroundNotification['type'] = 'PENDING_UPDATED',
+  bookmarkId?: string,
+): void {
   try {
-    chrome.runtime.sendMessage({ type: type }).catch(() => {});
+    const msg: BackgroundNotification =
+      bookmarkId != null ? { type: type, bookmarkId: bookmarkId } : { type: type };
+    chrome.runtime.sendMessage(msg).catch(() => {});
   } catch {
     /* side panel may be closed */
   }

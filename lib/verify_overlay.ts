@@ -3,6 +3,8 @@
 
 /* Serializable payload passed to the injected toast via executeScript args. */
 export interface VerifyToastPayload {
+  /* Bookmark id to highlight when "View more" opens the side panel. */
+  bookmarkId?: string;
   title: string;
   targetParentName: string;
   reason: string;
@@ -57,11 +59,19 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
       : String(payload.targetParentPath || folder);
     const headerText = isDuplicate ? 'Already bookmarked' : 'Saved';
     const headerIcon = isDuplicate ? '\u2139\uFE0F' : '\u{1F4CC}';
-    // Duplicate toast has no Keep/Undo — informational only, listing the existing location.
+    const bookmarkId = String(payload.bookmarkId || '');
+    const hasBookmark = bookmarkId.length > 0;
+    const viewMoreHtml = hasBookmark
+      ? '<button class="btn btn-secondary" data-testid="view-more">View more \u2192</button>'
+      : '';
+    // Duplicate toast has no Keep/Undo — informational only, listing the existing location (+ View more).
     const rowHtml = isDuplicate
-      ? ''
+      ? viewMoreHtml
+        ? '<div class="row">' + viewMoreHtml + '</div>'
+        : ''
       : '<div class="row"><button class="btn btn-primary" data-testid="keep">Keep</button>' +
         '<button class="btn btn-secondary" data-testid="undo">Undo</button>' +
+        viewMoreHtml +
         '<span class="hint">Esc keeps</span></div>';
     shadow.innerHTML =
       '<style>' +
@@ -137,9 +147,50 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     }
     const keepBtn = shadow.querySelector('[data-testid="keep"]') as HTMLButtonElement | null;
     const undoBtn = shadow.querySelector('[data-testid="undo"]') as HTMLButtonElement | null;
+    const viewMoreBtn = shadow.querySelector(
+      '[data-testid="view-more"]',
+    ) as HTMLButtonElement | null;
     const closeBtn = shadow.querySelector('[data-testid="close"]') as HTMLButtonElement | null;
     const errorEl = shadow.querySelector('[data-testid="error"]') as HTMLElement | null;
     if (errorEl) errorEl.textContent = '';
+    // "View more" opens the side panel on this bookmark without Keep/Undo; toast stays for verification.
+    const openPanel = (): void => {
+      if (!hasBookmark) return;
+      try {
+        // chrome.runtime.sendMessage asks the MV3 service worker to open the panel and highlight.
+        const maybePromise = chrome.runtime.sendMessage({
+          type: 'OPEN_PANEL_HIGHLIGHT',
+          bookmarkId: bookmarkId,
+        }) as Promise<{ ok?: boolean; error?: string }> | undefined;
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            (resp) => {
+              if (errorEl) errorEl.textContent = '';
+              if (resp && resp.ok === false && errorEl) {
+                errorEl.textContent = resp.error || 'could not open panel';
+              }
+            },
+            () => {
+              if (errorEl) errorEl.textContent = 'could not open panel';
+            },
+          );
+        } else {
+          chrome.runtime.sendMessage(
+            { type: 'OPEN_PANEL_HIGHLIGHT', bookmarkId: bookmarkId },
+            (resp: { ok?: boolean; error?: string } | undefined) => {
+              const err = chrome.runtime.lastError;
+              if (errorEl) {
+                errorEl.textContent =
+                  err?.message ||
+                  (resp && resp.ok === false ? resp.error || 'could not open panel' : '');
+              }
+            },
+          );
+        }
+      } catch (e) {
+        if (errorEl) errorEl.textContent = (e as Error).message || 'could not open panel';
+      }
+    };
     // Dismiss-only for duplicates: clears the stored pending ticket via chrome.runtime and tears down the toast.
     // No Keep/Undo UI is shown because nothing was moved; this silently acknowledges the duplicate.
     const dismissDuplicate = (): void => {
@@ -168,6 +219,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     };
     if (isDuplicate) {
       // No Keep/Undo to wire; close (×) and Esc just tear down the informational toast.
+      if (viewMoreBtn) viewMoreBtn.addEventListener('click', openPanel);
       if (closeBtn) closeBtn.addEventListener('click', dismissDuplicate);
       document.addEventListener('keydown', onEscDup);
       try {
@@ -191,6 +243,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     const act = (type: string): void => {
       if (keepBtn) keepBtn.disabled = true;
       if (undoBtn) undoBtn.disabled = true;
+      if (viewMoreBtn) viewMoreBtn.disabled = true;
       if (closeBtn) closeBtn.disabled = true;
       const done = (): void => {
         try {
@@ -212,6 +265,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
         if (errorEl) errorEl.textContent = msg;
         if (keepBtn) keepBtn.disabled = false;
         if (undoBtn) undoBtn.disabled = false;
+        if (viewMoreBtn) viewMoreBtn.disabled = false;
         if (closeBtn) closeBtn.disabled = false;
       };
       try {
@@ -241,6 +295,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     };
     if (keepBtn) keepBtn.addEventListener('click', () => act('KEEP_PENDING'));
     if (undoBtn) undoBtn.addEventListener('click', () => act('UNDO_PENDING'));
+    if (viewMoreBtn) viewMoreBtn.addEventListener('click', openPanel);
     if (closeBtn) closeBtn.addEventListener('click', () => act('KEEP_PENDING'));
     // Esc keeps; the toast stays until the user acts or navigates away.
     const onEscGlobal = (e: KeyboardEvent): void => {
@@ -275,6 +330,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
 export function showVerifyToast(tabId: number, pending: PendingVerification): Promise<void> {
   if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();
   const payload: VerifyToastPayload = {
+    bookmarkId: pending.bookmarkId,
     title: pending.title,
     targetParentName: pending.targetParentName,
     reason: pending.reason,

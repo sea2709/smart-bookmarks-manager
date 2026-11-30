@@ -9,6 +9,7 @@ export const STORAGE_KEYS: StorageKeys = {
   classifierPrompt: 'classifierPrompt',
   pending: 'pendingVerification',
   fallbackFolder: 'fallbackFolder',
+  highlight: 'highlightBookmarkId',
 };
 
 // Read a build-time env var from import.meta.env; returns undefined when unset.

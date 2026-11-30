@@ -1091,6 +1091,11 @@ function applyTree(tree: ChromeBookmarkNode[]): void {
       });
   }
   renderBookmarkTree();
+  // Consume a "View more" highlight queued before the tree arrived.
+  if (pendingHighlightId) {
+    const hid = pendingHighlightId;
+    revealHighlight(hid);
+  }
 }
 
 // Re-fetch the full tree; prefers background but falls back to direct chrome.bookmarks.
@@ -2538,7 +2543,7 @@ function findAncestorIds(targetId: string): string[] {
 
 // Scroll Browse to a node (folder or bookmark) and flash-highlight it after expanding ancestors.
 // Keeps Audit and Browse in sync so users can visually verify emptiness or broken links before deleting.
-function locateFolderInBrowse(id: string): void {
+function locateFolderInBrowse(id: string, openAudit = true): void {
   // Clear Browse filter which would prune the target from the DOM.
   if (treeFilter) {
     treeFilter = '';
@@ -2569,8 +2574,10 @@ function locateFolderInBrowse(id: string): void {
   // Open detail sections so the tree is visible then re-render.
   const browse = document.querySelector('#browseSection') as HTMLDetailsElement | null;
   if (browse) browse.open = true;
-  const auditD = document.querySelector('#auditSection') as HTMLDetailsElement | null;
-  if (auditD) auditD.open = true;
+  if (openAudit) {
+    const auditD = document.querySelector('#auditSection') as HTMLDetailsElement | null;
+    if (auditD) auditD.open = true;
+  }
   renderBookmarkTree();
   const highlight = (el: HTMLElement | null, retryCount: number): void => {
     if (el) {
@@ -2675,6 +2682,54 @@ function groupBrokenItems(items: AuditItem[]): Map<BrokenTier, AuditItem[]> {
 // Locate a bookmark in the Browse tree — mirrors locateFolderInBrowse for bookmarks.
 function locateBrokenBookmark(id: string): void {
   locateFolderInBrowse(id);
+}
+
+// One-shot highlight id waiting for the tree to load before revealing.
+let pendingHighlightId: string | null = null;
+
+// Reveal a "View more" highlight: close chat, expand ancestors, flash the row, clear the one-shot id.
+// Uses locateFolderInBrowse without opening Analyze so the jump lands in Browse only.
+function revealHighlight(id: string): void {
+  if (!id) return;
+  // Chat overlay covers the tree; hide it so the highlighted row is visible.
+  try {
+    toggleChatOverlay(false);
+  } catch {
+    /* overlay may not be initialized yet */
+  }
+  pendingHighlightId = null;
+  locateFolderInBrowse(id, false);
+  // chrome.storage.local clears the one-shot id so the next panel open does not re-highlight.
+  try {
+    chrome.storage.local.set({ [K.highlight]: null });
+  } catch {
+    /* storage unavailable; live message path still reveals */
+  }
+}
+
+// Queue a highlight until the tree is available, then refresh to rebuild it fresh.
+function queueHighlight(id: string): void {
+  if (!id) return;
+  pendingHighlightId = id;
+  if (!hasInitializedTree || !findNode(lastTree, id)) {
+    // chrome.bookmarks tree must be fresh so the new bookmark exists when we locate it.
+    refreshTree();
+  } else {
+    revealHighlight(id);
+  }
+}
+
+// Read a stored one-shot highlight id on panel load and reveal it.
+function checkStoredHighlight(): void {
+  try {
+    // chrome.storage.local holds the highlight id written by background OPEN_PANEL_HIGHLIGHT.
+    chrome.storage.local.get([K.highlight], (res: { [key: string]: unknown }) => {
+      const id = res ? (res[K.highlight] as string | null | undefined) : null;
+      if (typeof id === 'string' && id.length > 0) queueHighlight(id);
+    });
+  } catch {
+    /* storage unavailable; runtime HIGHLIGHT_BOOKMARK still covers a live panel */
+  }
 }
 
 // Full date for stale rows (e.g., "Jan 3, 2024") so users can verify age.
@@ -5731,18 +5786,28 @@ function bind(): void {
       // Any bookmark-tree mutation (manual or external) re-loads the hierarchy.
       refreshTree();
     }
+    if (msg && msg.type === 'HIGHLIGHT_BOOKMARK' && msg.bookmarkId) {
+      // chrome.runtime message from background "View more" — reveal without waiting for storage poll.
+      queueHighlight(msg.bookmarkId);
+    }
     // PENDING_UPDATED is ignored here; verification lives in the in-page toast.
   });
   // chrome.storage.onChanged watches the API key for the warning banner.
   chrome.storage.onChanged.addListener(
     (changes: { [key: string]: chrome.storage.StorageChange }, area: string) => {
       if (area === 'local' && changes[K.apiKey]) refreshApiKeyWarning();
+      if (area === 'local' && changes[K.highlight]) {
+        const next = changes[K.highlight].newValue as string | null | undefined;
+        // chrome.storage change from background "View more" — reveal and let reveal clear it.
+        if (typeof next === 'string' && next.length > 0) queueHighlight(next);
+      }
     },
   );
 }
 
 // Initial load: fill hierarchy + empty chat, then enable the buttons.
 refreshApiKeyWarning();
+checkStoredHighlight();
 refreshTree();
 bind();
 syncUnifiedBucketUI();

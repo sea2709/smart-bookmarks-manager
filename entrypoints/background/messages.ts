@@ -49,7 +49,7 @@ function sanitizeChatPlan(plan: BookmarkChatPlan, tree: ChromeBookmarkNode[]): B
 // Route side-panel requests (capture/settings/chat/verify) and reply via sendResponse.
 export function onMessage(
   msg: any,
-  _sender: chrome.runtime.MessageSender,
+  sender: chrome.runtime.MessageSender,
   sendResponse: (response?: PanelResponse) => void,
 ): boolean {
   (function () {
@@ -333,6 +333,51 @@ export function onMessage(
           sendResponse({ ok: false, error: e.message });
         },
       );
+    if (msg.type === 'OPEN_PANEL_HIGHLIGHT') {
+      const bookmarkId = String((msg as PanelRequest & { bookmarkId?: string }).bookmarkId || '');
+      if (!bookmarkId) return sendResponse({ ok: false, error: 'Missing bookmark id.' });
+      // chrome.sidePanel.open requires a user gesture: call it synchronously before any await so
+      // the toast click gesture is not lost; fall back to tabId when windowId is unknown.
+      let openError: string | null = null;
+      let openPromise: Promise<void> | null = null;
+      try {
+        const windowId = sender?.tab?.windowId;
+        const tabId = sender?.tab?.id;
+        if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
+          const opts: chrome.sidePanel.OpenOptions =
+            typeof windowId === 'number'
+              ? ({ windowId } as chrome.sidePanel.OpenOptions)
+              : typeof tabId === 'number'
+                ? ({ tabId } as chrome.sidePanel.OpenOptions)
+                : ({} as chrome.sidePanel.OpenOptions);
+          openPromise = chrome.sidePanel.open(opts).then(
+            () => undefined,
+            (e: Error) => {
+              openError = (e && e.message) || 'could not open panel';
+            },
+          );
+        } else {
+          openError = 'could not open panel';
+        }
+      } catch (e) {
+        openError = (e as Error).message || 'could not open panel';
+      }
+      // Persist the highlight id so a freshly opened panel reveals it even if notify races load.
+      // chrome.storage.local.set stores the one-shot id; chrome.runtime.sendMessage pings a live panel.
+      const stored = storageSet({ [K.highlight]: bookmarkId }).then(
+        () => {
+          notifyPanel('HIGHLIGHT_BOOKMARK', bookmarkId);
+        },
+        (e: Error) => {
+          openError = openError || e.message || 'could not save highlight';
+        },
+      );
+      return Promise.all([openPromise || Promise.resolve(), stored]).then(() => {
+        // Keep the toast usable: still report open failure so it can show an inline hint.
+        if (openError) return sendResponse({ ok: false, error: openError });
+        return sendResponse({ ok: true });
+      });
+    }
     return sendResponse({ ok: false, error: 'unknown message' });
   })();
   return true;
