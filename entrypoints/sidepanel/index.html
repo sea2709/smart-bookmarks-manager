@@ -8,6 +8,15 @@
   </head>
   <body>
     <main class="panel">
+      <!-- Intro: what the extension does. -->
+      <header class="intro">
+        <p class="intro-text">
+          Smart Bookmarks Manager captures the active tab with AI sorting, lets you browse and
+          organize by hand, chat to move or clean up, and analyze duplicates, stale links, and messy
+          folders — all from the side panel.
+        </p>
+      </header>
+
       <!-- Muse Ember key warning: shown at the top until a key is saved in Options. -->
       <div id="apiKeyWarning" class="api-warning" hidden role="alert">
         <span class="api-warning-text"
@@ -58,6 +67,7 @@
             </button>
           </div>
           <div class="toolbar bucket-row">
+            <!-- Bucket picker: two Chrome stores — Account (synced) vs Device (local). Info button explains why there are two. -->
             <div class="segmented" role="tablist" aria-label="Filter by bookmark bucket">
               <button
                 type="button"
@@ -92,6 +102,19 @@
                 All
               </button>
             </div>
+            <!-- Icon tooltip trigger for the two-bucket explainer — click toggles the tooltip below. -->
+            <button
+              type="button"
+              class="bucket-info-btn"
+              id="bucketInfoBtn"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="bucketTooltip"
+              aria-label="Why are there 2 buckets?"
+              title="Why 2 buckets?"
+            >
+              <span aria-hidden="true">ⓘ</span>
+            </button>
             <span class="bucket-hint muted" id="bucketHint">Device (local)</span>
             <span
               id="chatDuplicateBadge"
@@ -239,6 +262,7 @@
             clean it directly.
           </p>
           <div class="toolbar bucket-row audit-bucket-row">
+            <!-- Bucket picker for analysis: same two Chrome stores — Account (synced) vs Device (local). Info button explains why there are two. -->
             <div class="segmented" role="tablist" aria-label="Filter analysis by bucket">
               <button
                 type="button"
@@ -273,6 +297,19 @@
                 All
               </button>
             </div>
+            <!-- Icon tooltip trigger for the two-bucket explainer — click toggles the shared tooltip. -->
+            <button
+              type="button"
+              class="bucket-info-btn"
+              id="auditBucketInfoBtn"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="bucketTooltip"
+              aria-label="Why are there 2 buckets?"
+              title="Why 2 buckets?"
+            >
+              <span aria-hidden="true">ⓘ</span>
+            </button>
             <span class="bucket-hint muted" id="auditBucketHint">Device (local)</span>
           </div>
           <div class="row audit-controls">
@@ -398,6 +435,16 @@
 
     <!-- Node actions menu — single shared kebab dropdown for folders & bookmarks -->
     <div id="nodeMenu" class="node-menu" hidden role="menu" aria-label="Bookmark actions"></div>
+
+    <!-- Bucket tooltip — shared explainer toggled by the ⓘ icon buttons; positioned near the clicked button. -->
+    <div id="bucketTooltip" class="bucket-tooltip" role="tooltip" hidden>
+      <span class="bucket-tooltip-close" aria-hidden="true">✕</span>
+      <span class="bucket-tooltip-text"
+        >Chrome keeps 2 bookmark stores — Account (In my Google account, synced) and Device (Only on
+        this device, local). Pick one store or All. Duplicates are checked within a bucket, never
+        across them.</span
+      >
+    </div>
 
     <!-- Undo toast -->
     <div id="undoToast" class="toast" hidden role="status" aria-live="polite">

@@ -51,6 +51,19 @@ body {
   flex: 0 0 auto;
 }
 
+/* Intro header: short product explainer pinned above the sections. */
+.intro {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 2px 0;
+}
+.intro-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #3c4043;
+}
+
 /* --- Sections (Browse + Chat merged, Analyze) --- */
 .section {
   background: #fff;
@@ -752,6 +765,62 @@ details[open] > .section-header .section-caret {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* Bucket info icon — small ghost button that toggles the tooltip on click. */
+.bucket-info-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid #dfe3e8;
+  color: #5f6368;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.bucket-info-btn:hover {
+  background: #e8f0fe;
+  border-color: #d2e3fc;
+  color: #1a73e8;
+}
+.bucket-info-btn:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+.bucket-info-btn[aria-expanded='true'] {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+  color: #1a73e8;
+}
+/* Bucket tooltip — shared popup positioned near the clicked ⓘ button. */
+.bucket-tooltip {
+  position: fixed;
+  z-index: 40;
+  max-width: 260px;
+  background: #202124;
+  color: #fff;
+  border-radius: 8px;
+  padding: 10px 28px 10px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  pointer-events: auto;
+}
+.bucket-tooltip-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  font-size: 11px;
+  color: #9aa0a6;
+  pointer-events: none;
+}
+.bucket-tooltip-text {
+  display: block;
 }
 .toolbar-btn {
   background: #fff;

@@ -5099,6 +5099,119 @@ function syncUnifiedBucketUI(): void {
   }
 }
 
+// Currently open bucket tooltip trigger; tracks aria-expanded and focus return.
+let bucketTooltipTrigger: HTMLButtonElement | null = null;
+
+// Position the bucket tooltip below the trigger, clamped to the panel viewport.
+function positionBucketTooltip(trigger: HTMLButtonElement): void {
+  const tip = $('bucketTooltip') as HTMLElement | null;
+  if (!tip) return;
+  // Make visible for measurement without flashing on screen.
+  tip.hidden = false;
+  tip.style.visibility = 'hidden';
+  const rect = trigger.getBoundingClientRect();
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+  const tipRect = tip.getBoundingClientRect();
+  const gap = 6;
+  let left = rect.right - tipRect.width;
+  const panel = document.querySelector('.panel') as HTMLElement | null;
+  const panelRect: { left: number; right: number; top: number } = panel
+    ? panel.getBoundingClientRect()
+    : { left: 0, right: window.innerWidth, top: 0 };
+  // Clamp inside the panel so the tooltip never overflows the side panel.
+  if (left < panelRect.left + 8) left = panelRect.left + 8;
+  if (left + tipRect.width > panelRect.right - 8) left = panelRect.right - 8 - tipRect.width;
+  const top = rect.bottom + gap;
+  const maxTop = window.innerHeight - tipRect.height - 8;
+  tip.style.left = left + 'px';
+  tip.style.top = Math.min(top, Math.max(panelRect.top + 8, maxTop)) + 'px';
+  tip.style.visibility = '';
+}
+
+// Show the bucket tooltip near the trigger and mark the trigger as expanded.
+function showBucketTooltip(trigger: HTMLButtonElement): void {
+  const tip = $('bucketTooltip') as HTMLElement | null;
+  if (!tip) return;
+  // Close any prior trigger state so only one tooltip is open at a time.
+  document
+    .querySelectorAll<HTMLButtonElement>('.bucket-info-btn[aria-expanded="true"]')
+    .forEach((b) => {
+      if (b !== trigger) b.setAttribute('aria-expanded', 'false');
+    });
+  bucketTooltipTrigger = trigger;
+  tip.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  positionBucketTooltip(trigger);
+}
+
+// Hide the bucket tooltip and reset the trigger state.
+function hideBucketTooltip(): void {
+  const tip = $('bucketTooltip') as HTMLElement | null;
+  if (!tip) return;
+  tip.hidden = true;
+  document
+    .querySelectorAll<HTMLButtonElement>('.bucket-info-btn[aria-expanded="true"]')
+    .forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  bucketTooltipTrigger = null;
+}
+
+// Toggle the bucket tooltip when its ⓘ icon is clicked.
+function toggleBucketTooltip(trigger: HTMLButtonElement): void {
+  const tip = $('bucketTooltip') as HTMLElement | null;
+  if (!tip) return;
+  if (!tip.hidden && bucketTooltipTrigger === trigger) {
+    hideBucketTooltip();
+    return;
+  }
+  showBucketTooltip(trigger);
+}
+
+// Bind ⓘ icon buttons — click toggles tooltip, outside/Esc closes, hover/focus peeks.
+function bindBucketInfo(): void {
+  const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('.bucket-info-btn'));
+  if (!btns.length) return;
+  btns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleBucketTooltip(btn);
+    });
+    btn.addEventListener('mouseenter', () => {
+      if (!document.querySelector('.bucket-tooltip:not([hidden])')) showBucketTooltip(btn);
+    });
+    btn.addEventListener('mouseleave', () => {
+      // Hover peek only — click-opened tooltips stay until explicitly closed.
+      if (bucketTooltipTrigger === btn && !btn.getAttribute('aria-expanded')) hideBucketTooltip();
+    });
+    btn.addEventListener('focus', () => {
+      if (!document.querySelector('.bucket-tooltip:not([hidden])')) showBucketTooltip(btn);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        hideBucketTooltip();
+        btn.focus();
+      }
+    });
+  });
+  // Click outside the tooltip or buttons dismisses it.
+  document.addEventListener('click', (e) => {
+    const tip = $('bucketTooltip') as HTMLElement | null;
+    if (!tip || tip.hidden) return;
+    const target = e.target as HTMLElement;
+    if (target.closest && target.closest('.bucket-tooltip, .bucket-info-btn')) return;
+    hideBucketTooltip();
+  });
+  // Esc closes from anywhere while the tooltip is open.
+  document.addEventListener('keydown', (e) => {
+    const tip = $('bucketTooltip') as HTMLElement | null;
+    if (e.key === 'Escape' && tip && !tip.hidden) {
+      hideBucketTooltip();
+      if (bucketTooltipTrigger) bucketTooltipTrigger.focus();
+    }
+  });
+}
+
 // Global unified bucket setter for empty states (switch to All).
 function setUnifiedBucket(next: 'all' | 'account' | 'device'): void {
   // Delegate to the same logic as setBucket in bind() via DOM refresh.
@@ -5560,6 +5673,8 @@ function bind(): void {
   syncAuditBucketUI();
   // Merged browse+chat: single bucket control drives both tree and chat snapshot.
   syncUnifiedBucketUI();
+  // Bucket ⓘ icons — click toggles the shared why-2-buckets tooltip.
+  bindBucketInfo();
   // Tree keyboard navigation.
   const treeEl = $('bookmarkTree') as HTMLElement | null;
   if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
