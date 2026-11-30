@@ -95,6 +95,7 @@ details[open] > .section-header .section-caret {
 }
 .section-body {
   padding: 12px;
+  background-color: #fff;
   border-top: 1px solid #eef1f4;
 }
 .browse-body {
@@ -196,34 +197,63 @@ details[open] > .section-header .section-caret {
   max-height: 38vh;
   overflow-y: auto;
 }
+/* Stretch to the toolbar height so Chat matches the refresh button beside it. */
 .toggle-chat-btn {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-weight: 600;
+  align-self: stretch;
 }
-.toggle-chat-btn[aria-expanded='true'] {
-  background: #e8f0fe;
-  border-color: #d2e3fc;
-  color: #1a73e8;
+/* Chat is the primary action in Browse — solid blue keeps it prominent next to secondary toolbar pills. */
+.toolbar-btn.toggle-chat-btn {
+  background: #1a73e8;
+  border-color: #1a73e8;
+  color: #fff;
+}
+.toolbar-btn.toggle-chat-btn.has-pending {
+  background: #1a73e8;
+  border-color: #1a73e8;
+  color: #fff;
   font-weight: 700;
 }
-.toggle-chat-btn.has-pending {
-  background: #e8f0fe;
-  border-color: #d2e3fc;
+.toolbar-btn.toggle-chat-btn:hover {
+  background: #1765cc;
+  border-color: #1765cc;
+}
+.toolbar-btn.toggle-chat-btn:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+/* Open state is white with a bold blue border so the active overlay is obvious. */
+.toolbar-btn.toggle-chat-btn[aria-expanded='true'] {
+  background: #fff;
+  border: 2px solid #1a73e8;
   color: #1a73e8;
   font-weight: 700;
+  /* Tighter horizontal padding offsets the thicker border so the width stays stable. */
+  padding: 4px 7px;
+}
+.toolbar-btn.toggle-chat-btn[aria-expanded='true']:hover {
+  background: #fff;
+  border-color: #1558b0;
+  color: #1a73e8;
+}
+.toolbar-btn.toggle-chat-btn[aria-expanded='true'] .pending-dot {
+  background: #1a73e8;
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
 }
 .pending-dot {
   flex: 0 0 auto;
   width: 6px;
   height: 6px;
-  background: #1a73e8;
+  background: #fff;
   border-radius: 50%;
   font-size: 0;
   display: inline-block;
   margin-left: 2px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
 }
 .chat-sub-header {
   display: flex;
@@ -805,6 +835,8 @@ button:disabled {
   background: #fff;
   color: #1a73e8;
   padding: 6px 8px;
+  /* Stretch with Chat to the toolbar height so both controls align. */
+  align-self: stretch;
 }
 .muted {
   color: #5f6368;
