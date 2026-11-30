@@ -1,9 +1,9 @@
 // Background message router: side-panel requests (capture/settings/chat/verify/tree).
-import { API_BASE_URL, MUSE_MODEL, STORAGE_KEYS as K } from '../../lib/defaults';
+import { STORAGE_KEYS as K } from '../../lib/defaults';
 import { filterTreeByBucket } from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
 import { isReservedFolderName, protectedFolderIdSet } from '../../lib/protected';
-import { MuseClient } from '../../lib/muse_client';
+import { getMuseClient } from '../../lib/muse_client';
 import {
   buildChatSnapshot,
   createFolderNode,
@@ -165,11 +165,8 @@ export function onMessage(
     }
     if (msg.type === 'TEST_CONNECTION')
       return storageGet([K.apiKey]).then((s: StoredSettings) => {
-        const client = new MuseClient({
-          apiKey: s[K.apiKey],
-          baseUrl: API_BASE_URL,
-          model: MUSE_MODEL,
-        });
+        // Reuse the shared client (rebuilt only when the API key changes).
+        const client = getMuseClient({ apiKey: s[K.apiKey] });
         if (!client.isConfigured())
           return sendResponse({
             ok: false,
@@ -281,11 +278,8 @@ export function onMessage(
           // Scope chat to the selected bucket ("In my Google account" vs "Only on this device" vs all).
           const scopedTree = filterTreeByBucket(fullTree, bucket);
           const snap = buildChatSnapshot(scopedTree, bucket);
-          const client = new MuseClient({
-            apiKey: settings[K.apiKey],
-            baseUrl: API_BASE_URL,
-            model: MUSE_MODEL,
-          });
+          // Reuse the shared client (rebuilt only when the API key changes).
+          const client = getMuseClient({ apiKey: settings[K.apiKey] });
           const history = Array.isArray(msg.history)
             ? (msg.history as BookmarkChatTurn[]).slice(-10)
             : [];

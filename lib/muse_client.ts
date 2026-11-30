@@ -2,6 +2,7 @@
 // Configured from local storage; throws on missing config/unreachable so the
 // background can fall back to rule-based placement.
 import { OpenAI } from 'openai';
+import { API_BASE_URL, MUSE_MODEL } from './defaults';
 import { isProtectedSnapshotFolder, isReservedFolderName } from './protected';
 
 // Build a client from local-storage settings; missing fields mean fallback, not crash.
@@ -297,4 +298,22 @@ export class MuseClient {
       return { ok: true };
     });
   }
+}
+
+// Shared MuseClient reused across background handlers so the OpenAI SDK is built once.
+// The API key lives in storage (async), so it cannot be built at import time;
+// rebuild only when key/base/model change (e.g. after SAVE_SETTINGS).
+let sharedMuseClient: MuseClient | null = null;
+let sharedMuseKey = '';
+
+// Return the shared client for the given config; create it on first use or when config changes.
+export function getMuseClient(opts?: MuseClientOptions): MuseClient {
+  const apiKey = (opts && opts.apiKey) || '';
+  const baseUrl = ((opts && opts.baseUrl) || API_BASE_URL).replace(/\/$/, '');
+  const model = (opts && opts.model) || MUSE_MODEL;
+  const key = JSON.stringify([apiKey, baseUrl, model]);
+  if (sharedMuseClient && sharedMuseKey === key) return sharedMuseClient;
+  sharedMuseClient = new MuseClient({ apiKey: apiKey, baseUrl: baseUrl, model: model });
+  sharedMuseKey = key;
+  return sharedMuseClient;
 }
