@@ -76,7 +76,7 @@ export class MuseClient {
   buildClassifyUser(template: string, input: ClassifyInput): string {
     // Shared categories JSON for both the legacy and appended paths.
     const categories = (input.categories || []).map((c: Category) => {
-      return { id: c.id, name: c.title };
+      return { id: c.id, name: c.title, path: c.path || c.title };
     });
     const excerpt = (input.excerpt || '').slice(0, 3000);
     const hasPlaceholder =
@@ -101,7 +101,8 @@ export class MuseClient {
       'Title: ' + (input.title || ''),
       'URL: ' + (input.url || ''),
       'Excerpt: ' + excerpt,
-      'Existing categories: ' + JSON.stringify(categories),
+      'Existing folders (exhaustive for this bucket incl. nested, reuse by id if name/path matches): ' +
+        JSON.stringify(categories),
     ].join('\n');
     const hint = (template || '').trim();
     return hint ? hint + '\n\n' + inputs : inputs;
@@ -113,12 +114,13 @@ export class MuseClient {
     // Invariant rules live here so the editable prompt is only a hint; inputs are appended in buildClassifyUser() for basic prompts.
     const instructions = [
       'You are a bookmark classifier for a Chrome extension.',
-      'You are given: title, URL, a short content excerpt (may be empty on restricted pages), and existing categories (id + name).',
+      'You are given: title, URL, a short content excerpt (may be empty on restricted pages), and the exhaustive list of existing folders (id + name + path) in the target bucket, including nested folders. Path disambiguates same titles in different parents. This list is complete.',
       'Rules:',
-      '1. If one existing category clearly fits, return its id as folderId and newCategoryName null.',
-      '2. If nothing fits, propose a short new category name (1-3 words, Title Case) as newCategoryName and folderId null. Do not invent when a fit exists.',
-      '3. Never return both folderId and newCategoryName. Never return null for both unless the excerpt and title are empty.',
-      '4. Keep reason to one short sentence. Confidence is a number 0..1.',
+      '1. If one existing folder clearly fits — including nested folders — return its id as folderId and newCategoryName null. Use path to pick the right folder when titles collide.',
+      '2. Before proposing a new category, check EVERY existing name case-insensitively (trim spaces). If your candidate equals any existing name, return that existing id as folderId and set newCategoryName null instead. Never propose a new name that duplicates an existing name.',
+      '3. If nothing fits, propose a short new category name (1-3 words, Title Case) as newCategoryName and folderId null. New folders are created top-level. Do not invent when a fit exists.',
+      '4. Never return both folderId and newCategoryName. Never return null for both unless the excerpt and title are empty.',
+      '5. Keep reason to one short sentence. Confidence is a number 0..1.',
       'Never propose "Bookmarks bar" or "Other bookmarks" (reserved system names).',
       'Respond with JSON only: {"folderId": "id|null", "newCategoryName": "string|null", "reason": "string", "confidence": 0.0}.',
     ].join('\n');

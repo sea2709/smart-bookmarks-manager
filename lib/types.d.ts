@@ -9,11 +9,12 @@ interface StorageKeys {
   readonly fallbackFolder: 'fallbackFolder';
 }
 
-/* One-level bookmark category as the classifier sees it (folder id + name). */
+/* Folder as the classifier sees it; includes nested folders via path. */
 interface Category {
   id: string;
   title: string;
   parentId?: string;
+  path?: string;
 }
 
 /* Full chrome.bookmarks.BookmarkTreeNode + synthetic `type` flag; keeps all Chrome fields. */

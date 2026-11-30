@@ -4,6 +4,7 @@ import {
   createFolderNode,
   deleteBookmarkNode,
   deleteFolderNode,
+  findFolderByName,
   moveBookmarkNode,
   updateBookmarkNode,
   updateFolderNode,
@@ -37,9 +38,19 @@ export function applyChatPlan(
           const parentId =
             ((op as ChatCreateFolderOp).parentId as string) ||
             resolveFolderId(op as { toFolderRef?: string }, createdByClient);
-          const node = await createFolderNode(op.name, parentId || undefined);
-          createdByClient[op.clientName || op.name] = node.id;
-          applied++;
+          // Reuse an existing folder with the same exact name instead of creating a duplicate.
+          const trimmedName = String(op.name || '')
+            .trim()
+            .replace(/\s+/g, ' ');
+          const existing = await findFolderByName(trimmedName, parentId || undefined);
+          if (existing) {
+            createdByClient[op.clientName || op.name] = existing.id;
+            applied++;
+          } else {
+            const node = await createFolderNode(trimmedName, parentId || undefined);
+            createdByClient[op.clientName || op.name] = node.id;
+            applied++;
+          }
         } else if (op.op === 'rename_folder') {
           // chrome.bookmarks.update via the guarded wrapper, so renaming a
           // protected system folder (or to a reserved name) is rejected per-op.

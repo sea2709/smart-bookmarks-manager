@@ -15,27 +15,33 @@ function tokens(text: string): string[] {
     });
 }
 
-// Score one category by token overlap plus small domain heuristics; higher means better fit.
+// Score one folder by token overlap (title + path for nested) plus heuristics; higher is better fit.
 function scoreCategory(input: ClassifyInput, category: Category): number {
   const hay = tokens([input.title, input.url, input.excerpt].join(' '));
   const nameTokens = tokens(category.title);
+  const pathTokens = tokens(category.path || '');
   let score = 0;
   nameTokens.forEach((t: string) => {
     hay.forEach((h: string) => {
       if (h.indexOf(t) === 0 || t.indexOf(h) === 0) score += 2;
     });
   });
+  // Path tokens give a small boost so nested folders win when parent chain matches.
+  pathTokens.forEach((t: string) => {
+    hay.forEach((h: string) => {
+      if (h.indexOf(t) === 0 || t.indexOf(h) === 0) score += 1;
+    });
+  });
   // Light heuristics for common bookmark shapes.
   const blob = [input.title, input.url].join(' ').toLowerCase();
+  const catBlob = [category.title, category.path].join(' ').toLowerCase();
   if (
     /github|stack overflow|stackoverflow|npm|docs|dev|debug/.test(blob) &&
-    /dev|code|work|learning/.test(category.title.toLowerCase())
+    /dev|code|work|learning/.test(catBlob)
   )
     score += 2;
-  if (/news|bbc|reuters|nytimes/.test(blob) && /news|read/.test(category.title.toLowerCase()))
-    score += 2;
-  if (/youtube|twitch|netflix/.test(blob) && /video|watch/.test(category.title.toLowerCase()))
-    score += 2;
+  if (/news|bbc|reuters|nytimes/.test(blob) && /news|read/.test(catBlob)) score += 2;
+  if (/youtube|twitch|netflix/.test(blob) && /video|watch/.test(catBlob)) score += 2;
   return score;
 }
 
@@ -53,10 +59,11 @@ export function classifyByRules(input: ClassifyInput): ClassifyResult {
   });
   if (best && bestScore >= 2) {
     const b: Category = best;
+    const label = b.path && b.path !== b.title ? b.path : b.title;
     return {
       folderId: b.id,
       newCategoryName: null,
-      reason: 'Rule match to ' + b.title + ' (score ' + bestScore + ').',
+      reason: 'Rule match to ' + label + ' (score ' + bestScore + ').',
       confidence: 0.55,
       source: 'fallback',
     };
