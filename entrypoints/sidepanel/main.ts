@@ -5492,8 +5492,26 @@ function handleOverlayGlobalKeydown(e: KeyboardEvent): void {
   }
 }
 
+// Detect macOS via userAgentData / navigator.platform / userAgent to pick the shortcut label.
+function getCaptureShortcutLabel(): string {
+  const ua = navigator.userAgent || '';
+  const data = navigator as unknown as { userAgentData?: { platform?: string } };
+  const platform = data.userAgentData?.platform || navigator.platform || '';
+  const isMac = /mac/i.test(platform) || /mac|iphone|ipad/i.test(ua);
+  return isMac ? 'Cmd+Shift+S' : 'Ctrl+Shift+S';
+}
+
+// Update the visible hint to show Cmd vs Ctrl for the current OS.
+function updateCaptureShortcutHint(): void {
+  const label = getCaptureShortcutLabel();
+  document.querySelectorAll('.capture-shortcut-label').forEach((el) => {
+    (el as HTMLElement).textContent = label;
+  });
+}
+
 // Wire all buttons to background calls; verification lives in the in-page toast.
 function bind(): void {
+  updateCaptureShortcutHint();
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
   // API-key warning button opens the Options page to save a key.
   $('apiKeyWarningBtn').addEventListener('click', openOptionsPage);

@@ -239,12 +239,13 @@
           <div class="toolbar browse-actions">
             <button id="captureBtn" type="button">🔖 Bookmark active tab</button>
             <button id="openSettingsBtn" type="button">⚙️ Settings</button>
-            <span
-              class="muted hint-inline"
-              title="Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then shows Keep / Undo on the page."
-              >Ctrl/Cmd+Shift+S</span
-            >
           </div>
+          <!-- Visible explainer for the global capture shortcut; label is localized to Mac vs Win/Linux by JS. -->
+          <p class="hint capture-help muted" id="captureHelpText">
+            💡 Press <span class="capture-shortcut-label">Ctrl/Cmd+Shift+S</span> to bookmark the
+            active tab — it detects duplicates by URL, auto-sorts into the best folder, and shows
+            Keep / Undo on the page. Works even when the side panel is closed.
+          </p>
           <p id="captureError" class="error" role="alert"></p>
         </div>
       </section>

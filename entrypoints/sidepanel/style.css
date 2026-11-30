@@ -717,6 +717,10 @@ details[open] > .section-header .section-caret {
   min-width: 60px;
   text-align: right;
 }
+.search-count:empty {
+  display: none;
+}
+
 .bucket-row {
   gap: 8px;
 }
@@ -851,6 +855,24 @@ details[open] > .section-header .section-caret {
   margin: 0;
   color: #5f6368;
   font-size: 11.5px;
+}
+/* Explainer under the capture buttons: what the global shortcut does. */
+.capture-help {
+  margin: 0;
+  padding: 0 2px;
+  line-height: 1.5;
+}
+/* Inline shortcut pill inside the explainer + toolbar so both match. */
+.capture-shortcut-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  background: #f1f3f4;
+  border: 1px solid #dadce0;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
 }
 
 /* --- Cards inside Section 2 --- */
