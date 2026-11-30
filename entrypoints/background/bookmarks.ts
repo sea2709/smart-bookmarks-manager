@@ -1,5 +1,6 @@
 // Background bookmark helpers: chrome.bookmarks wrappers for folders, tree, and CRUD.
 import { buildBucketOf, buildDuplicateInfo } from '../../lib/analysis';
+import { assertFolderNameAllowed, isProtectedFolderNode } from '../../lib/protected';
 
 export function listCategories(): Promise<Category[]> {
   return new Promise<Category[]>((resolve, reject) => {
@@ -51,12 +52,31 @@ export function findFolderById(_tree: unknown, id: string): Promise<ChromeBookma
   });
 }
 
+// Reject when a folder id refers to a protected system folder (Bookmarks bar / Other bookmarks).
+// Fetches the live tree via chrome.bookmarks so bucket duplicates are both covered.
+function assertNotProtectedFolder(folderId: string): Promise<void> {
+  return findFolderById(null, folderId).then((node) => {
+    if (node && isProtectedFolderNode(node)) {
+      throw new Error(
+        'Cannot change "' + (node.title || folderId) + '". It is a protected system folder.',
+      );
+    }
+  });
+}
+
 // Return the existing folder id for name, or create it; avoids duplicate category folders.
 export function getOrCreateFolder(name: string, categories: Category[]): Promise<string> {
   const existing = (categories || []).filter((c: Category) => {
     return c.title.toLowerCase() === String(name).toLowerCase();
   })[0];
   if (existing) return Promise.resolve(existing.id);
+  try {
+    // chrome.bookmarks.create is skipped for reserved names — capture falls back instead.
+    assertFolderNameAllowed(name);
+  } catch (e) {
+    // Genuinely-new reserved names are rejected, never created.
+    return Promise.reject(e);
+  }
   return new Promise<string>((resolve, reject) => {
     // chrome.bookmarks.create without a parent lands under the default location.
     chrome.bookmarks.create({ title: name }, (node: chrome.bookmarks.BookmarkTreeNode) => {
@@ -153,7 +173,19 @@ export function flattenFolderOptions(
 // Move a bookmark/folder to a new parent and/or a new sibling position.
 // chrome.bookmarks.move takes { parentId?, index? }: parentId re-parents, index sets the 0-based slot.
 // Omit parentId to reorder within the current folder; omit index to append to the end.
+// Moving a protected system folder itself is rejected; moving items into it stays allowed.
 export function moveBookmarkNode(
+  bookmarkId: string,
+  newParentId?: string,
+  index?: number,
+): Promise<void> {
+  return assertNotProtectedFolder(bookmarkId).then(() => {
+    return moveBookmarkNodeImpl(bookmarkId, newParentId, index);
+  });
+}
+
+// Shared chrome.bookmarks.move body; callers run the protected check first.
+function moveBookmarkNodeImpl(
   bookmarkId: string,
   newParentId?: string,
   index?: number,
@@ -187,7 +219,15 @@ export function deleteBookmarkNode(bookmarkId: string): Promise<void> {
 }
 
 // Delete a folder and its subtree. Chrome's removeTree cascades to children.
+// Deleting a protected system folder is rejected before chrome.bookmarks.removeTree runs.
 export function deleteFolderNode(folderId: string): Promise<void> {
+  return assertNotProtectedFolder(folderId).then(() => {
+    return deleteFolderNodeImpl(folderId);
+  });
+}
+
+// Shared chrome.bookmarks.removeTree body; callers run the protected check first.
+function deleteFolderNodeImpl(folderId: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     chrome.bookmarks.removeTree(folderId, () => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -198,7 +238,13 @@ export function deleteFolderNode(folderId: string): Promise<void> {
 
 // Create a folder under the given parent for the hierarchy browser "New folder" action.
 // chrome.bookmarks.create with parentId nests under the chosen folder.
+// Reserved system names ("Bookmarks bar" / "Other bookmarks") are rejected pre-call.
 export function createFolderNode(title: string, parentId?: string): Promise<ChromeBookmarkNode> {
+  try {
+    assertFolderNameAllowed(title);
+  } catch (e) {
+    return Promise.reject(e);
+  }
   return new Promise<ChromeBookmarkNode>((resolve, reject) => {
     const props: chrome.bookmarks.CreateDetails =
       parentId != null && String(parentId).length > 0
@@ -230,7 +276,20 @@ export function createBookmarkNode(
 }
 
 // Rename a folder by id; chrome.bookmarks.update carries the new title.
+// Renaming a protected system folder, or renaming any folder to a reserved name, is rejected.
 export function updateFolderNode(folderId: string, title: string): Promise<ChromeBookmarkNode> {
+  try {
+    assertFolderNameAllowed(title);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+  return assertNotProtectedFolder(folderId).then(() => {
+    return updateFolderNodeImpl(folderId, title);
+  });
+}
+
+// Shared chrome.bookmarks.update body; callers run reserved + protected checks first.
+function updateFolderNodeImpl(folderId: string, title: string): Promise<ChromeBookmarkNode> {
   return new Promise<ChromeBookmarkNode>((resolve, reject) => {
     chrome.bookmarks.update(folderId, { title }, (node) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));

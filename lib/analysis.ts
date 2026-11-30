@@ -1,4 +1,5 @@
 // Bookmark audit and cleanup planning.
+import { isReservedFolderName } from './protected';
 // Pure, deterministic scan of the Chrome bookmark tree — no Chrome API calls,
 // so the side panel can run it instantly on the already-loaded tree and the
 // background can reuse the same logic for AI cleanup context.
@@ -496,20 +497,26 @@ export function analyzeTree(
   const duplicateGroups = Array.from(dupMap.values()).filter((g) => g.length > 1);
   const duplicateBookmarks = duplicateGroups.reduce((s, g) => s + g.length - 1, 0);
   // Empty folders: childCount 0; sorted by full path so review order is stable and scannable.
+  // Protected system folders ("Bookmarks bar" / "Other bookmarks") are never suggested for delete.
+  const isProtectedAuditFolder = (f: AuditFolderInfo): boolean =>
+    f.id === '1' || f.id === '2' || (f.depth === 0 && isReservedFolderName(f.title));
   const emptyFolders = [...folders]
-    .filter((f) => f.childCount === 0)
+    .filter((f) => f.childCount === 0 && !isProtectedAuditFolder(f))
     .sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
   // Duplicate folder names (case-insensitive) per-bucket: reuse across buckets is not a dup.
   const folderByName = new Map<string, AuditFolderInfo[]>();
-  folders.forEach((f) => {
-    const k = f.title.trim().toLowerCase();
-    if (!k) return;
-    // Bucket-scoped key: canonical folder always lives in the same bucket as its dups.
-    const scopedKey = (f.bucket || '') + '\u0000' + k;
-    const arr = folderByName.get(scopedKey) || [];
-    arr.push(f);
-    folderByName.set(scopedKey, arr);
-  });
+  // Protected system folders never take part in duplicate-folder merges.
+  folders
+    .filter((f) => !isProtectedAuditFolder(f))
+    .forEach((f) => {
+      const k = f.title.trim().toLowerCase();
+      if (!k) return;
+      // Bucket-scoped key: canonical folder always lives in the same bucket as its dups.
+      const scopedKey = (f.bucket || '') + '\u0000' + k;
+      const arr = folderByName.get(scopedKey) || [];
+      arr.push(f);
+      folderByName.set(scopedKey, arr);
+    });
   const duplicateFolderGroups = Array.from(folderByName.values()).filter((g) => g.length > 1);
   // Orphans: bookmarks sitting outside any folder (root level).
   const orphanBookmarks = bookmarks.filter((b) => {

@@ -2,6 +2,7 @@
 // Never throws for normal bookmark data; returns a placement suggestion
 // the background can act on (folderId or null => Inbox).
 import { buildDuplicateInfo } from './analysis';
+import { isProtectedSnapshotFolder, isReservedFolderName } from './protected';
 
 // Split text into comparable word tokens; drops stop words so matching is on signal terms.
 function tokens(text: string): string[] {
@@ -245,6 +246,13 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
   );
   if (m) {
     const name = cleanQuery(m[1]);
+    if (isReservedFolderName(name)) {
+      return {
+        answer: `Cannot create folder "${name}". "Bookmarks bar" and "Other bookmarks" are reserved — pick another name.`,
+        actions: [],
+        source: 'fallback',
+      };
+    }
     const parentQ = m[2] ? cleanQuery(m[2]) : '';
     const parent = parentQ ? findFolder(folders, parentQ) : null;
     if (parent) {
@@ -315,6 +323,18 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
       const f = findFolder(folders, fromQ);
       if (!f)
         return { answer: `Could not find folder "${fromQ}".`, actions: [], source: 'fallback' };
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be renamed.`,
+          actions: [],
+          source: 'fallback',
+        };
+      if (isReservedFolderName(toName))
+        return {
+          answer: `Cannot rename a folder to "${toName}". "Bookmarks bar" and "Other bookmarks" are reserved.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'rename_folder', folderId: f.id, newName: toName });
       return {
         answer: `Ready to rename folder "${f.title}" to "${toName}". Review and apply.`,
@@ -336,6 +356,18 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     const f = findFolder(folders, fromQ);
     const b = findBookmark(bookmarks, fromQ);
     if (f && !b) {
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be renamed.`,
+          actions: [],
+          source: 'fallback',
+        };
+      if (isReservedFolderName(toName))
+        return {
+          answer: `Cannot rename a folder to "${toName}". "Bookmarks bar" and "Other bookmarks" are reserved.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'rename_folder', folderId: f.id, newName: toName });
       return {
         answer: `Ready to rename folder "${f.title}" to "${toName}". Review and apply.`,
@@ -384,6 +416,12 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
       const f = findFolder(folders, targetQ);
       if (!f)
         return { answer: `Could not find folder "${targetQ}".`, actions: [], source: 'fallback' };
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be moved.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'move_folder', folderId: f.id, index });
       return {
         answer: `Ready to reorder folder "${f.title}" to position ${index}. Review and apply.`,
@@ -402,6 +440,12 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
       };
     }
     if (f && !b) {
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be moved.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'move_folder', folderId: f.id, index });
       return {
         answer: `Ready to reorder folder "${f.title}" to position ${index}. Review and apply.`,
@@ -445,6 +489,12 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     }
     const f = findFolder(folders, fromQ);
     if (f) {
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be moved.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'move_folder', folderId: f.id, toFolderId: toFolder.id, index });
       return {
         answer: `Ready to move folder "${f.title}" into "${toFolder.title}". Review and apply.`,
@@ -474,6 +524,13 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
         actions: [],
         source: 'fallback',
       };
+    if (isProtectedSnapshotFolder(from)) {
+      return {
+        answer: `"${from.title}" is a protected system folder and cannot be moved.`,
+        actions: [],
+        source: 'fallback',
+      };
+    }
     // Optional trailing "at position N" places the item at that sibling slot.
     const index = m[3] ? parseInt(m[3], 10) : undefined;
     actions.push({ op: 'move_folder', folderId: from.id, toFolderId: to.id, index });
@@ -497,6 +554,12 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
       const f = findFolder(folders, targetQ);
       if (!f)
         return { answer: `Could not find folder "${targetQ}".`, actions: [], source: 'fallback' };
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be deleted.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'delete_folder', folderId: f.id });
       return {
         answer: `Ready to delete folder "${f.title}" and its contents. This is destructive — review and apply only if sure.`,
@@ -518,6 +581,12 @@ export function planChatFallback(input: PlanChatInput): BookmarkChatPlan {
     const f = findFolder(folders, targetQ);
     const b = findBookmark(bookmarks, targetQ);
     if (f && !b) {
+      if (isProtectedSnapshotFolder(f))
+        return {
+          answer: `"${f.title}" is a protected system folder and cannot be deleted.`,
+          actions: [],
+          source: 'fallback',
+        };
       actions.push({ op: 'delete_folder', folderId: f.id });
       return {
         answer: `Ready to delete folder "${f.title}" and its contents. Review and apply.`,

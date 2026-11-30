@@ -6,6 +6,7 @@ import {
   deleteFolderNode,
   moveBookmarkNode,
   updateBookmarkNode,
+  updateFolderNode,
 } from './bookmarks';
 
 // Resolve a possibly client-referenced folder id to a real id.
@@ -40,13 +41,9 @@ export function applyChatPlan(
           createdByClient[op.clientName || op.name] = node.id;
           applied++;
         } else if (op.op === 'rename_folder') {
-          await new Promise<void>((resolve, reject) => {
-            chrome.bookmarks.update(op.folderId, { title: op.newName }, () => {
-              if (chrome.runtime.lastError)
-                return reject(new Error(chrome.runtime.lastError.message));
-              resolve();
-            });
-          });
+          // chrome.bookmarks.update via the guarded wrapper, so renaming a
+          // protected system folder (or to a reserved name) is rejected per-op.
+          await updateFolderNode(op.folderId, op.newName);
           applied++;
         } else if (op.op === 'move_folder') {
           const toId = resolveFolderId(op, createdByClient);

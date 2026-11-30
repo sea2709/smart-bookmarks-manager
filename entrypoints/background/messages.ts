@@ -2,6 +2,7 @@
 import { API_BASE_URL, MUSE_MODEL, STORAGE_KEYS as K } from '../../lib/defaults';
 import { filterTreeByBucket } from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
+import { isReservedFolderName, protectedFolderIdSet } from '../../lib/protected';
 import { MuseClient } from '../../lib/muse_client';
 import {
   buildChatSnapshot,
@@ -19,6 +20,31 @@ import { captureActiveTab } from './capture';
 import { runAudit } from './analyze';
 import { applyChatPlan } from './organize';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
+
+// Drop previewed actions that would move/rename/delete a protected folder or
+// create/rename to a reserved name, so the review card never shows blocked ops.
+function sanitizeChatPlan(plan: BookmarkChatPlan, tree: ChromeBookmarkNode[]): BookmarkChatPlan {
+  if (!plan || !Array.isArray(plan.actions) || plan.actions.length === 0) return plan;
+  const protectedIds = protectedFolderIdSet(tree);
+  const droppedRefs = new Set<string>();
+  const guarded = (plan.actions as ChatOp[]).filter((a) => {
+    if (a.op === 'create_folder' && isReservedFolderName(a.name)) {
+      if (a.clientName) droppedRefs.add(a.clientName);
+      return false;
+    }
+    if (a.op === 'rename_folder') {
+      if (protectedIds.has(a.folderId) || isReservedFolderName(a.newName)) return false;
+    }
+    if ((a.op === 'move_folder' || a.op === 'delete_folder') && protectedIds.has(a.folderId))
+      return false;
+    const ref = (a as { toFolderRef?: string }).toFolderRef;
+    if (ref && droppedRefs.has(ref)) return false;
+    return true;
+  });
+  if (guarded.length === plan.actions.length) return plan;
+  const note = 'Skipped actions involving protected "Bookmarks bar" / "Other bookmarks". ';
+  return { ...plan, answer: note + (plan.answer || ''), actions: guarded, note: note };
+}
 
 // Route side-panel requests (capture/settings/chat/verify) and reply via sendResponse.
 export function onMessage(
@@ -274,17 +300,17 @@ export function onMessage(
             bucket: bucket,
           };
           if (!client.isConfigured()) {
-            const plan = planChatFallback(chatInput);
+            const plan = sanitizeChatPlan(planChatFallback(chatInput), fullTree);
             sendResponse({ ok: true, chatPlan: plan });
             return;
           }
           client.planChat(chatInput).then(
             (plan: BookmarkChatPlan) => {
-              sendResponse({ ok: true, chatPlan: plan });
+              sendResponse({ ok: true, chatPlan: sanitizeChatPlan(plan, fullTree) });
             },
             // Muse error falls back to rules so chat still answers.
             () => {
-              const plan = planChatFallback(chatInput);
+              const plan = sanitizeChatPlan(planChatFallback(chatInput), fullTree);
               sendResponse({ ok: true, chatPlan: plan });
             },
           );

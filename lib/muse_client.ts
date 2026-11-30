@@ -2,6 +2,7 @@
 // Configured from local storage; throws on missing config/unreachable so the
 // background can fall back to rule-based placement.
 import { OpenAI } from 'openai';
+import { isProtectedSnapshotFolder, isReservedFolderName } from './protected';
 
 // Build a client from local-storage settings; missing fields mean fallback, not crash.
 export class MuseClient {
@@ -95,10 +96,17 @@ export class MuseClient {
       [{ role: 'user', content: user }],
     ).then((data: any) => {
       const parsed = this._parseJson(data);
+      let newCategoryName = parsed.newCategoryName || null;
+      let reason = String(parsed.reason || 'Muse pick.');
+      // Reserved names are never a new category; drop them so capture falls back instead.
+      if (newCategoryName && isReservedFolderName(newCategoryName)) {
+        reason += ' Reserved name ignored: "' + String(newCategoryName) + '".';
+        newCategoryName = null;
+      }
       return {
         folderId: parsed.folderId || null,
-        newCategoryName: parsed.newCategoryName || null,
-        reason: String(parsed.reason || 'Muse pick.'),
+        newCategoryName: newCategoryName,
+        reason: reason,
         confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.7,
         source: 'muse',
       };
@@ -183,6 +191,8 @@ export class MuseClient {
       '{"op":"delete_bookmark","bookmarkId":"..."}',
       '{"op":"delete_folder","folderId":"..."}',
       'Use real ids from the lists above. To create a folder and put items in it, emit create_folder first with a clientName, later ops may use toFolderRef equal to that clientName. Never invent ids. Keep actions minimal and reversible. Destructive deletes must be explicit in the user message.',
+      'Protected system folders: "Bookmarks bar" and "Other bookmarks". Never move, rename, or delete them, and never create or rename a folder to either name. Moving items INTO them is allowed.',
+      'Never emit create_folder or rename_folder with name/newName "Bookmarks bar" or "Other bookmarks" (any casing). If the user asks for either, explain they are reserved and leave actions empty.',
     ].join('\n');
     return this._fetchResponse(
       'You are a bookmark assistant. Answer bookmark questions and propose bookmark CRUD actions. Return strict JSON only.',
@@ -246,7 +256,36 @@ export class MuseClient {
         else if (a.op === 'delete_folder' && a.folderId)
           actions.push({ op: 'delete_folder', folderId: String(a.folderId) });
       });
-      return { answer: answer, actions: actions, note: '', source: 'muse' } as BookmarkChatPlan;
+      // Preview guard: drop any action that would touch a protected system folder
+      // or use a reserved name, even if the model still emitted it. Apply re-checks.
+      const protectedIds = new Set(
+        (input.folders || []).filter(isProtectedSnapshotFolder).map((f) => f.id),
+      );
+      const droppedRefs = new Set<string>();
+      const guarded = actions.filter((a) => {
+        if (a.op === 'create_folder' && isReservedFolderName(a.name)) {
+          if (a.clientName) droppedRefs.add(a.clientName);
+          return false;
+        }
+        if (a.op === 'rename_folder') {
+          if (protectedIds.has(a.folderId) || isReservedFolderName(a.newName)) return false;
+        }
+        if ((a.op === 'move_folder' || a.op === 'delete_folder') && protectedIds.has(a.folderId))
+          return false;
+        const ref = (a as { toFolderRef?: string }).toFolderRef;
+        if (ref && droppedRefs.has(ref)) return false;
+        return true;
+      });
+      const note =
+        guarded.length !== actions.length
+          ? 'Skipped actions involving protected "Bookmarks bar" / "Other bookmarks". '
+          : '';
+      return {
+        answer: note + answer,
+        actions: guarded,
+        note: note,
+        source: 'muse',
+      } as BookmarkChatPlan;
     });
   }
 

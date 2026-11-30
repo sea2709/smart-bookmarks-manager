@@ -1,5 +1,6 @@
 // Background capture flow: active tab to classified bookmark plus pending-verify ticket.
 import { FALLBACK_FOLDER, STORAGE_KEYS as K } from '../../lib/defaults';
+import { isReservedFolderName } from '../../lib/protected';
 import {
   findBookmarkByUrl,
   findFolderById,
@@ -39,8 +40,14 @@ export function captureActiveTab(): Promise<PendingVerification> {
         return classify(input, settings).then((pick: ClassifyResult) => {
           let targetPromise: Promise<string>;
           if (pick.folderId) targetPromise = Promise.resolve(pick.folderId);
-          else if (pick.newCategoryName)
+          // chrome.bookmarks.create is never used for reserved names; capture falls back.
+          else if (pick.newCategoryName && !isReservedFolderName(pick.newCategoryName))
             targetPromise = getOrCreateFolder(pick.newCategoryName, categories);
+          else if (pick.newCategoryName && isReservedFolderName(pick.newCategoryName))
+            targetPromise = getOrCreateFolder(
+              settings[K.fallbackFolder] || FALLBACK_FOLDER,
+              categories,
+            );
           else
             targetPromise = getOrCreateFolder(
               settings[K.fallbackFolder] || FALLBACK_FOLDER,

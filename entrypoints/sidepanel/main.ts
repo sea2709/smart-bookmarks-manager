@@ -12,6 +12,11 @@ import {
   untitledReasonFor,
 } from '../../lib/analysis';
 import { planChatFallback } from '../../lib/fallback';
+import {
+  isProtectedFolderNode,
+  isReservedFolderName,
+  reservedFolderNameError,
+} from '../../lib/protected';
 import { $, send } from '../../lib/panel';
 
 // Last pending-verify ticket shown; kept for UI consistency.
@@ -184,6 +189,8 @@ function directDeleteFolder(id: string): Promise<void> {
 
 // Create a folder directly when background is stale.
 function directCreateFolder(title: string, parentId: string): Promise<void> {
+  // chrome.bookmarks.create is skipped for reserved names to match the background guard.
+  if (isReservedFolderName(title)) return Promise.reject(new Error(reservedFolderNameError(title)));
   return new Promise<void>((resolve, reject) => {
     chrome.bookmarks.create({ title: title, parentId: parentId }, () => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -209,6 +216,8 @@ function directCreateBookmark(title: string, url: string, parentId: string): Pro
 
 // Create a folder directly without requiring a parent when called from chat.
 function directCreateFolderAny(title: string, parentId?: string): Promise<string> {
+  // chrome.bookmarks.create is skipped for reserved names to match the background guard.
+  if (isReservedFolderName(title)) return Promise.reject(new Error(reservedFolderNameError(title)));
   const props: chrome.bookmarks.CreateDetails =
     parentId != null && String(parentId).length > 0
       ? { title, parentId: String(parentId) }
@@ -233,6 +242,8 @@ function directUpdateBookmark(id: string, patch: { title?: string; url?: string 
 
 // Rename a folder directly for chat apply fallback.
 function directUpdateFolder(id: string, title: string): Promise<void> {
+  // chrome.bookmarks.update is skipped for reserved names to match the background guard.
+  if (isReservedFolderName(title)) return Promise.reject(new Error(reservedFolderNameError(title)));
   return new Promise<void>((resolve, reject) => {
     chrome.bookmarks.update(id, { title }, () => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -446,6 +457,13 @@ function cloneNode(node: ChromeBookmarkNode): ChromeBookmarkNode {
 
 // Move via background; falls back to direct chrome.bookmarks when background is stale.
 function moveNode(id: string, newParentId: string): Promise<void> {
+  // chrome.bookmarks.move is skipped for protected system folders (background rejects too).
+  const moving = findNode(lastTree, id);
+  if (moving && isProtectedFolderNode(moving)) {
+    return Promise.reject(
+      new Error('Cannot move "' + (moving.title || id) + '". It is a protected system folder.'),
+    );
+  }
   return send({ type: 'MOVE_BOOKMARK', bookmarkId: id, newParentId: newParentId })
     .then((r: PanelResponse) => {
       if (!r.ok) {
@@ -477,6 +495,13 @@ function deleteBookmark(id: string): Promise<void> {
 
 // Delete a folder subtree via background; fallback to direct when background is stale.
 function deleteFolder(id: string): Promise<void> {
+  // chrome.bookmarks.removeTree is skipped for protected system folders (background rejects too).
+  const target = findNode(lastTree, id);
+  if (target && isProtectedFolderNode(target)) {
+    return Promise.reject(
+      new Error('Cannot delete "' + (target.title || id) + '". It is a protected system folder.'),
+    );
+  }
   return send({ type: 'DELETE_FOLDER', folderId: id })
     .then((r: PanelResponse) => {
       if (!r.ok) {
@@ -524,6 +549,14 @@ function renameBookmark(id: string, patch: { title?: string; url?: string }): Pr
 
 // Rename a folder via background; falls back to direct when background is stale.
 function renameFolder(id: string, title: string): Promise<void> {
+  // chrome.bookmarks.update is skipped for protected folders and reserved names.
+  if (isReservedFolderName(title)) return Promise.reject(new Error(reservedFolderNameError(title)));
+  const target = findNode(lastTree, id);
+  if (target && isProtectedFolderNode(target)) {
+    return Promise.reject(
+      new Error('Cannot rename "' + (target.title || id) + '". It is a protected system folder.'),
+    );
+  }
   return send({ type: 'RENAME_FOLDER', folderId: id, title })
     .then((r: PanelResponse) => {
       if (!r.ok) {
@@ -635,6 +668,10 @@ function confirmCreateFolder(): void {
     if (err) err.textContent = 'Enter a folder name.';
     return;
   }
+  if (isReservedFolderName(name)) {
+    if (err) err.textContent = reservedFolderNameError(name);
+    return;
+  }
   if (!pendingCreateParentId) return;
   createFolder(name, pendingCreateParentId)
     .then(() => {
@@ -682,6 +719,17 @@ function confirmDelete(): void {
   const err = $('deleteError') as HTMLElement | null;
   if (!node) return;
   const isFolder = isFolderNode(node);
+  // chrome.bookmarks.removeTree is never used for protected system folders.
+  if (isFolder && isProtectedFolderNode(node)) {
+    if (err) {
+      err.textContent =
+        'Cannot delete "' + (node.title || 'folder') + '". It is a protected system folder.';
+    } else {
+      $('treeError').textContent =
+        'Cannot delete "' + (node.title || 'folder') + '". It is a protected system folder.';
+    }
+    return;
+  }
   const snapshot = cloneNode(node);
   const parentId = node.parentId || findBookmarksBarId(lastTree);
   const label = node.title || 'item';
@@ -761,6 +809,17 @@ function confirmRename(): void {
   }
   const isFolder = isFolderNode(node);
   if (isFolder) {
+    // chrome.bookmarks.update is never used to rename a protected system folder.
+    if (isProtectedFolderNode(node)) {
+      if (err)
+        err.textContent =
+          'Cannot rename "' + (node.title || 'folder') + '". It is a protected system folder.';
+      return;
+    }
+    if (isReservedFolderName(title)) {
+      if (err) err.textContent = reservedFolderNameError(title);
+      return;
+    }
     renameFolder(node.id, title)
       .then(() => {
         closeRenameDialog();
@@ -843,8 +902,11 @@ function openNodeMenu(trigger: HTMLButtonElement, node: ChromeBookmarkNode): voi
         openCreateFolderDialog(node.id, node.title || 'folder'),
       ),
     );
-    menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
-    menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, true)));
+    // Protected system folders keep + Folder but offer no Rename/Delete.
+    if (!isProtectedFolderNode(node)) {
+      menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
+      menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, true)));
+    }
   } else {
     menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
     menu.appendChild(
@@ -1328,7 +1390,12 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
       (hasChildren ? ', ' + (node.children || []).length + ' items' : ', empty'),
   );
   header.tabIndex = 0;
-  header.draggable = true; // folders can be dragged onto another folder to re-parent
+  // Protected system folders cannot be dragged (moving them is blocked everywhere).
+  const protectedFolder = isProtectedFolderNode(node);
+  header.draggable = !protectedFolder;
+  if (protectedFolder) {
+    header.title = 'Protected system folder — cannot be moved, renamed, or deleted.';
+  }
   header.addEventListener('click', (e: Event) => {
     // Clicking the header (not a button) toggles.
     if ((e.target as HTMLElement).closest('button')) return;
@@ -1416,6 +1483,9 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     const dragoverId = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || dragId;
     const type = dragType;
     if (!dragoverId) return;
+    // Protected system folders are never dropped/moved, even if drag data is stale.
+    const dragged = findNode(lastTree, dragoverId);
+    if (dragged && isProtectedFolderNode(dragged)) return;
     if (dragoverId === node.id) return; // cannot drop onto itself
     // Do not allow dropping a folder into its own descendant.
     if (type === 'folder' && isDescendant(lastTree, dragoverId, node.id)) return;
@@ -2164,13 +2234,27 @@ async function applyChatPlanDirect(
         const parent =
           (op as ChatCreateFolderOp).parentId ||
           resolveDirectFolderId(op as { toFolderRef?: string }, created);
+        // chrome.bookmarks.create via directCreateFolderAny already rejects reserved names.
         const id = await directCreateFolderAny(op.name, parent || undefined);
         created[op.clientName || op.name] = id;
         applied++;
       } else if (op.op === 'rename_folder') {
+        const target = findNode(lastTree, op.folderId);
+        if (target && isProtectedFolderNode(target))
+          throw new Error(
+            'Cannot rename "' +
+              (target.title || op.folderId) +
+              '". It is a protected system folder.',
+          );
+        // chrome.bookmarks.update via directUpdateFolder already rejects reserved names.
         await directUpdateFolder(op.folderId, op.newName);
         applied++;
       } else if (op.op === 'move_folder') {
+        const source = findNode(lastTree, op.folderId);
+        if (source && isProtectedFolderNode(source))
+          throw new Error(
+            'Cannot move "' + (source.title || op.folderId) + '". It is a protected system folder.',
+          );
         const toId = resolveDirectFolderId(op, created);
         // No destination means a same-parent reorder; an index is then required.
         if (!toId && op.index === undefined) throw new Error('move_folder missing destination');
@@ -2198,6 +2282,13 @@ async function applyChatPlanDirect(
         await directDeleteBookmark(op.bookmarkId);
         applied++;
       } else if (op.op === 'delete_folder') {
+        const target = findNode(lastTree, op.folderId);
+        if (target && isProtectedFolderNode(target))
+          throw new Error(
+            'Cannot delete "' +
+              (target.title || op.folderId) +
+              '". It is a protected system folder.',
+          );
         await directDeleteFolder(op.folderId);
         applied++;
       }
