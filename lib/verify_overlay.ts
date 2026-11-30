@@ -96,7 +96,9 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     const isDuplicate = payload.wasDuplicate === true;
     const folder = String(payload.targetParentName || 'Folder');
     const reason = String(payload.reason || '');
-    const source = String(payload.source || '');
+    const rawSource = String(payload.source || '');
+    // Map internal 'muse' value to user-facing label requested for the toast.
+    const source = rawSource.toLowerCase() === 'muse' ? 'Muse (AI) response' : rawSource;
     const bucket =
       payload.bucket === 'device' ? 'device' : payload.bucket === 'account' ? 'account' : '';
     // For duplicates, prefer the existing location (where the page already was) over the new target.
@@ -157,7 +159,11 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     const reasonWrap = el('div', 'reason', '');
     const badgeEl = el('span', 'badge', '');
     badgeEl.hidden = !source;
-    if (source) badgeEl.textContent = source;
+    if (source) {
+      badgeEl.textContent = source;
+      // Preserve requested casing "Muse (AI) response" against .badge uppercase.
+      badgeEl.style.textTransform = 'none';
+    }
     const reasonEl = el('span', '', reason);
     reasonWrap.append(badgeEl, document.createTextNode(' '), reasonEl);
     card.append(head, folderEl, meta, reasonWrap);
