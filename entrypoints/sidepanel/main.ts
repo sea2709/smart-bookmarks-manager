@@ -380,7 +380,7 @@ function buildFolderOptions(tree: ChromeBookmarkNode[]): FolderOption[] {
   return out;
 }
 
-// Update the "N folders · M bookmarks" hint in the Section 1 header.
+// Update the "N folders · M bookmarks" hint at the top of the browse section.
 function updateTreeCount(): void {
   const c = countNodes(lastTree);
   const el = $('treeCount');

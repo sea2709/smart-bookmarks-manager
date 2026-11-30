@@ -71,12 +71,6 @@ body {
   flex: 0 0 auto;
   height: auto;
 }
-/* Collapsed details shrinks to header only — expandable back to full height. */
-#browseSection:not([open]) {
-  flex: 0 0 auto;
-  height: auto;
-  min-height: 0;
-}
 .section-header {
   display: flex;
   align-items: center;
@@ -121,12 +115,17 @@ details[open] > .section-header .section-caret {
   flex-direction: column;
   gap: 8px;
   flex: 1 1 auto;
+  background-color: #fff;
+  border-top: none;
   min-height: 80vh;
   overflow: hidden;
 }
 .merged-body {
   gap: 8px;
   position: relative;
+}
+.browse-count:empty {
+  display: none;
 }
 
 /* Tree + chat overlay stack: overlay covers tree, both independently scrollable. */

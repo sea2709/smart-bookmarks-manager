@@ -17,13 +17,9 @@
       </div>
 
       <!-- Section 1: Browse bookmarks hierarchy + Bookmark chat merged — single bucket drives both. -->
-      <details class="section" id="browseSection" open>
-        <summary class="section-header">
-          <span class="section-title">📂 Browse bookmarks</span>
-          <span class="section-hint" id="treeCount" aria-live="polite"></span>
-          <span class="section-caret" aria-hidden="true">▾</span>
-        </summary>
+      <section class="section" id="browseSection">
         <div class="section-body browse-body merged-body">
+          <span class="section-hint browse-count" id="treeCount" aria-live="polite"></span>
           <div class="toolbar">
             <div class="search-wrap">
               <input
@@ -228,7 +224,7 @@
           </div>
           <p id="captureError" class="error" role="alert"></p>
         </div>
-      </details>
+      </section>
 
       <!-- Section 2: Analyze & Cleanup — findings & direct cleanup. -->
       <details class="section" id="auditSection" close>
