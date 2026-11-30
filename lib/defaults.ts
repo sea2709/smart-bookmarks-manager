@@ -43,8 +43,21 @@ export const MUSE_MODEL: string =
 export const DEFAULT_MODEL: string = MUSE_MODEL;
 export const FALLBACK_FOLDER = 'Inbox';
 
-// Editable classifier prompt; instructs Muse to create a new category when none fit.
-export const DEFAULT_CLASSIFIER_PROMPT = [
+// Editable classifier hint; the input block is appended in buildClassifyUser() so basic prompts never lose the data. Invariant rules live in the classify() instruction.
+export const DEFAULT_CLASSIFIER_PROMPT = 'Classify this bookmark.';
+
+// Placeholder default kept only to migrate stored settings that still hold it.
+export const PREVIOUS_CLASSIFIER_PROMPT = [
+  'Classify this bookmark.',
+  '',
+  'Title: {{title}}',
+  'URL: {{url}}',
+  'Excerpt: {{excerpt}}',
+  'Existing categories: {{categories}}',
+].join('\n');
+
+// Previous default kept only to migrate stored settings that still hold it.
+export const LEGACY_CLASSIFIER_PROMPT = [
   'You classify web bookmarks into categories for a Chrome extension.',
   'You are given: title, URL, a short content excerpt (may be empty on restricted pages), and a list of existing categories (id + name).',
   'Rules:',

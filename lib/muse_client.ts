@@ -72,46 +72,75 @@ export class MuseClient {
     return i >= 0 ? i : undefined;
   }
 
-  // Fill the user-editable classifier template with title/url/excerpt/categories.
+  // Build the classify() user text: user hint plus the input block. Legacy templates with {{...}} placeholders are substituted in place instead of appended.
   buildClassifyUser(template: string, input: ClassifyInput): string {
+    // Shared categories JSON for both the legacy and appended paths.
     const categories = (input.categories || []).map((c: Category) => {
       return { id: c.id, name: c.title };
     });
-    const text = template
-      .split('{{title}}')
-      .join(input.title || '')
-      .split('{{url}}')
-      .join(input.url || '')
-      .split('{{excerpt}}')
-      .join((input.excerpt || '').slice(0, 3000))
-      .split('{{categories}}')
-      .join(JSON.stringify(categories));
-    return text;
+    const excerpt = (input.excerpt || '').slice(0, 3000);
+    const hasPlaceholder =
+      template.indexOf('{{title}}') >= 0 ||
+      template.indexOf('{{url}}') >= 0 ||
+      template.indexOf('{{excerpt}}') >= 0 ||
+      template.indexOf('{{categories}}') >= 0;
+    if (hasPlaceholder) {
+      return template
+        .split('{{title}}')
+        .join(input.title || '')
+        .split('{{url}}')
+        .join(input.url || '')
+        .split('{{excerpt}}')
+        .join(excerpt)
+        .split('{{categories}}')
+        .join(JSON.stringify(categories));
+    }
+    // No placeholders: append the input block so basic prompts never lose the data.
+    const inputs = [
+      'Inputs:',
+      'Title: ' + (input.title || ''),
+      'URL: ' + (input.url || ''),
+      'Excerpt: ' + excerpt,
+      'Existing categories: ' + JSON.stringify(categories),
+    ].join('\n');
+    const hint = (template || '').trim();
+    return hint ? hint + '\n\n' + inputs : inputs;
   }
 
   // Ask Muse to pick an existing folder or propose a new category name.
   classify(input: ClassifyInput, classifierPrompt: string): Promise<ClassifyResult> {
     const user = this.buildClassifyUser(classifierPrompt, input);
-    return this._fetchResponse(
-      'You are a bookmark classifier. Classify bookmarks and return strict JSON only.',
-      [{ role: 'user', content: user }],
-    ).then((data: any) => {
-      const parsed = this._parseJson(data);
-      let newCategoryName = parsed.newCategoryName || null;
-      let reason = String(parsed.reason || 'Muse pick.');
-      // Reserved names are never a new category; drop them so capture falls back instead.
-      if (newCategoryName && isReservedFolderName(newCategoryName)) {
-        reason += ' Reserved name ignored: "' + String(newCategoryName) + '".';
-        newCategoryName = null;
-      }
-      return {
-        folderId: parsed.folderId || null,
-        newCategoryName: newCategoryName,
-        reason: reason,
-        confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.7,
-        source: 'muse',
-      };
-    });
+    // Invariant rules live here so the editable prompt is only a hint; inputs are appended in buildClassifyUser() for basic prompts.
+    const instructions = [
+      'You are a bookmark classifier for a Chrome extension.',
+      'You are given: title, URL, a short content excerpt (may be empty on restricted pages), and existing categories (id + name).',
+      'Rules:',
+      '1. If one existing category clearly fits, return its id as folderId and newCategoryName null.',
+      '2. If nothing fits, propose a short new category name (1-3 words, Title Case) as newCategoryName and folderId null. Do not invent when a fit exists.',
+      '3. Never return both folderId and newCategoryName. Never return null for both unless the excerpt and title are empty.',
+      '4. Keep reason to one short sentence. Confidence is a number 0..1.',
+      'Never propose "Bookmarks bar" or "Other bookmarks" (reserved system names).',
+      'Respond with JSON only: {"folderId": "id|null", "newCategoryName": "string|null", "reason": "string", "confidence": 0.0}.',
+    ].join('\n');
+    return this._fetchResponse(instructions, [{ role: 'user', content: user }]).then(
+      (data: any) => {
+        const parsed = this._parseJson(data);
+        let newCategoryName = parsed.newCategoryName || null;
+        let reason = String(parsed.reason || 'Muse pick.');
+        // Reserved names are never a new category; drop them so capture falls back instead.
+        if (newCategoryName && isReservedFolderName(newCategoryName)) {
+          reason += ' Reserved name ignored: "' + String(newCategoryName) + '".';
+          newCategoryName = null;
+        }
+        return {
+          folderId: parsed.folderId || null,
+          newCategoryName: newCategoryName,
+          reason: reason,
+          confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.7,
+          source: 'muse',
+        };
+      },
+    );
   }
 
   // Chat with the bookmark tree — answers questions and proposes CRUD actions in one JSON reply.

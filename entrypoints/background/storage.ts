@@ -1,5 +1,11 @@
 // Background storage helpers: defaults seeding and side-panel notifications.
-import { DEFAULT_CLASSIFIER_PROMPT, FALLBACK_FOLDER, STORAGE_KEYS as K } from '../../lib/defaults';
+import {
+  DEFAULT_CLASSIFIER_PROMPT,
+  FALLBACK_FOLDER,
+  LEGACY_CLASSIFIER_PROMPT,
+  PREVIOUS_CLASSIFIER_PROMPT,
+  STORAGE_KEYS as K,
+} from '../../lib/defaults';
 
 // Read keys from local storage (API key stays device-only, never synced).
 export function storageGet(keys: string[]): Promise<StoredSettings> {
@@ -12,10 +18,16 @@ export function storageSet(obj: Record<string, unknown>): Promise<void> {
 }
 
 // Seed missing settings from defaults so first run works without manual setup.
+// Also upgrades stored settings still holding the previous default prompt.
 export function ensureDefaults(): Promise<Record<string, string>> {
   return storageGet([K.classifierPrompt, K.fallbackFolder]).then((s: StoredSettings) => {
     const next: Record<string, string> = {};
     if (!s[K.classifierPrompt]) next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
+    else if (
+      s[K.classifierPrompt] === LEGACY_CLASSIFIER_PROMPT ||
+      s[K.classifierPrompt] === PREVIOUS_CLASSIFIER_PROMPT
+    )
+      next[K.classifierPrompt] = DEFAULT_CLASSIFIER_PROMPT;
     if (!s[K.fallbackFolder]) next[K.fallbackFolder] = FALLBACK_FOLDER;
     if (Object.keys(next).length) return storageSet(next).then(() => next);
     return {};
