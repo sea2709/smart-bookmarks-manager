@@ -37,8 +37,6 @@ let dragType: 'bookmark' | 'folder' | null = null;
 let hasInitializedTree = false;
 // Snapshot of expandedFolders before filtering; restored when filter clears.
 let preFilterExpanded: Set<string> | null = null;
-// Timer id for auto-dismissing the undo toast.
-let toastTimer: number | null = null;
 // Pending create-folder parent id for the dialog flow.
 let pendingCreateParentId: string | null = null;
 // Pending delete snapshot for custom confirm flow.
@@ -539,7 +537,9 @@ function renameFolder(id: string, title: string): Promise<void> {
     });
 }
 
-// Recursively restore a deleted node via chrome.bookmarks.create (undo path).
+// Recursively restore a deleted node at its original position (undo path).
+// chrome.bookmarks.create always appends to the end, so each recreated node is
+// moved back to the snapshot index with chrome.bookmarks.move to preserve order.
 async function restoreNode(snapshot: ChromeBookmarkNode, parentId: string): Promise<void> {
   if (isFolderNode(snapshot)) {
     // chrome.bookmarks.create without url creates a folder.
@@ -555,15 +555,22 @@ async function restoreNode(snapshot: ChromeBookmarkNode, parentId: string): Prom
     for (const child of snapshot.children || []) {
       await restoreNode(child, newId);
     }
+    // Put the restored folder back at its original slot among its siblings.
+    if (snapshot.index != null) await directMove(newId, parentId, snapshot.index);
     return;
   }
-  // Bookmark leaf: recreate with title + url.
-  await directCreateBookmark(snapshot.title || snapshot.url || '', snapshot.url || '', parentId);
+  // Bookmark leaf: recreate with title + url, then move back to its original slot.
+  const newId = await directCreateBookmark(
+    snapshot.title || snapshot.url || '',
+    snapshot.url || '',
+    parentId,
+  );
+  if (snapshot.index != null) await directMove(newId, parentId, snapshot.index);
 }
 
 /* ---------- Toast + undo ---------- */
 
-// Show a transient toast with an optional Undo action; auto-dismiss after 6s.
+// Show a toast with an optional Undo action; stays visible until the user closes it.
 function showToast(message: string, onUndo?: () => void): void {
   const toast = $('undoToast') as HTMLElement | null;
   const msg = $('toastMessage') as HTMLElement | null;
@@ -583,18 +590,12 @@ function showToast(message: string, onUndo?: () => void): void {
   } else {
     fresh.hidden = true;
   }
-  if (toastTimer != null) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => hideToast(), 6000);
 }
 
-// Hide the toast and clear its timer.
+// Hide the toast; the user dismisses it with ✕ or after Undo.
 function hideToast(): void {
   const toast = $('undoToast') as HTMLElement | null;
   if (toast) toast.hidden = true;
-  if (toastTimer != null) {
-    window.clearTimeout(toastTimer);
-    toastTimer = null;
-  }
 }
 
 /* ---------- Dialog helpers (inline create/delete) ---------- */
@@ -5454,6 +5455,9 @@ function bind(): void {
   // Tree keyboard navigation.
   const treeEl = $('bookmarkTree') as HTMLElement | null;
   if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
+  // Undo toast: the ✕ button is the only way to dismiss it (no auto-dismiss).
+  const toastCloseBtn = $('toastCloseBtn') as HTMLButtonElement | null;
+  if (toastCloseBtn) toastCloseBtn.addEventListener('click', hideToast);
   // Dialogs: create-folder + delete-confirm.
   const createForm = $('createFolderForm') as HTMLFormElement | null;
   const createCancel = $('createFolderCancel') as HTMLButtonElement | null;
