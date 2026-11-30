@@ -5358,7 +5358,7 @@ function bind(): void {
       })
       .finally(() => {
         btn.disabled = false;
-        btn.textContent = '📸 Capture active tab';
+        btn.textContent = '🔖 Bookmark active tab';
       });
   });
   // --- Hierarchy browser bindings ---
