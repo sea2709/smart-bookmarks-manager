@@ -14,6 +14,21 @@ body {
   display: grid;
   gap: 12px;
 }
+.options-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.options-icon {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  border-radius: 6px;
+}
 .card {
   background: #fff;
   border: 1px solid #e3e6eb;

@@ -7,10 +7,16 @@
     <title>Smart Bookmarks Manager — Options</title>
     <!-- Open settings in a new tab to match the previous options_page behavior. -->
     <meta name="manifest.open_in_tab" content="true" />
+    <!-- Extension toolbar icon used as Options tab favicon; public/ is copied to output root. -->
+    <link rel="icon" type="image/png" href="icon128.png" />
   </head>
   <body>
     <main class="options">
-      <h1>Smart Bookmarks Manager — Options</h1>
+      <!-- Header with inline icon from public/; sized via CSS for crisp scaling. -->
+      <h1 class="options-heading">
+        <img src="icon128.png" alt="" width="32" height="32" class="options-icon" />
+        <span>Smart Bookmarks Manager — Options</span>
+      </h1>
       <section class="card">
         <h2>Settings</h2>
         <label for="apiKey">Muse Ember API key (required)*</label>

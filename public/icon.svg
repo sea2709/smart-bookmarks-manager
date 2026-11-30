@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Bookmark manager icon - Midnight Spark</title>
+  <rect x="20" y="22" width="88" height="96" rx="9" fill="#1C2747"/>
+  <path d="M29 22 H34 V118 H29 a9 9 0 0 1 -9 -9 V31 a9 9 0 0 1 9 -9 Z" fill="#111A33"/>
+  <path d="M78 4 H100 V46 L89 38 L78 46 Z" fill="#FF6F61"/><path d="M78 4 H100 V22 H78 Z" fill="#D24E42"/>
+  <g transform="translate(66 80) scale(0.96) translate(-69 -70)"><path d="M43 94 V46 H55.5 L69 67.5 L82.5 46 H95 V94 H83 V66.5 L72.6 82 H65.4 L55 66.5 V94 Z" fill="#FFC75F"/></g>
+  <g transform="translate(51 38) scale(0.85)"><path d="M0 -9 C1 -2 2 -1 9 0 C2 1 1 2 0 9 C-1 2 -2 1 -9 0 C-2 -1 -1 -2 0 -9 Z" fill="#FFC75F"/></g>
+</svg>
