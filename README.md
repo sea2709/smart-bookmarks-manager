@@ -19,7 +19,7 @@ The side panel has two sections, plus a global shortcut and an in-page verify to
 - **Bucket filter:** `All` / `Account` (`In my Google account`, synced) / `Device` (`Only on this device`, local). Default is Account so totals match Chrome's merged view.
 - Expand all / Collapse all, refresh tree, and **drag onto a folder to move** (with a searchable Move-to popover).
 - Per-node actions: create folder (dialog), move, delete (confirm dialog), with an **undo toast** after delete.
-- Quick actions: **📸 Capture active tab** and **⚙️ Settings** live here.
+- Quick actions: **🔖 Bookmark active tab** and **⚙️ Settings** live here.
 
 ### 2. 💬 Bookmark chat
 
@@ -59,7 +59,7 @@ Deterministic scan of the live bookmark tree (no model needed).
 
 ### Capture (shortcut)
 
-- Global shortcut `Ctrl+Shift+S` on Windows/Linux or `Command+Shift+S` on macOS (also the Capture active tab button).
+- Global shortcut `Ctrl+Shift+S` on Windows/Linux or `Command+Shift+S` on macOS (also the Bookmark active tab button).
 - Captures the active tab only, keeps the tab open, **dedupes by URL** (if the URL exists, re-classifies/updates instead of creating a second entry), then auto-moves and shows the in-page Keep / Undo toast.
 - **Rich context:** title + URL + on-demand content excerpt (up to 3000 chars via `chrome.scripting.executeScript` with `lib/excerpt.ts`). Restricted pages (`chrome://`, `chrome-extension://`, `about:`) classify from title/URL only.
 - **Classification:** Muse Ember picks an existing folder or proposes a new category name; when no folder fits it creates one. If Muse is unreachable or unconfigured, deterministic rule-based fallback (token overlap + domain heuristics) picks the best folder or `Inbox`.
