@@ -1,5 +1,10 @@
 // Background bookmark helpers: chrome.bookmarks wrappers for folders, tree, and CRUD.
-import { buildBucketOf, buildDuplicateInfo, splitTreeByBucket } from '../../lib/analysis';
+import {
+  buildBucketOf,
+  buildDuplicateInfo,
+  normalizeUrl,
+  splitTreeByBucket,
+} from '../../lib/analysis';
 import { assertFolderNameAllowed, isProtectedFolderNode } from '../../lib/protected';
 
 // Check whether a node is a folder (tolerates missing `type`).
@@ -211,8 +216,11 @@ export function getOrCreateFolder(
 }
 
 // Find an existing bookmark by URL so re-capture updates it instead of duplicating.
+// Uses chrome.bookmarks.search for fast path, then falls back to a normalized tree walk
+// to catch trailing-slash / tracking-param / fragment variants that search misses.
 export function findBookmarkByUrl(url: string): Promise<ChromeBookmarkNode | null> {
   return new Promise<ChromeBookmarkNode | null>((resolve, reject) => {
+    // chrome.bookmarks.search with { url } finds exact-ish matches; normalize fallback covers the rest.
     chrome.bookmarks.search({ url: url }, (nodes: chrome.bookmarks.BookmarkTreeNode[]) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       const asNodes = nodes as unknown as ChromeBookmarkNode[];
@@ -220,7 +228,60 @@ export function findBookmarkByUrl(url: string): Promise<ChromeBookmarkNode | nul
         (asNodes || []).filter((n: ChromeBookmarkNode) => {
           return n.type === 'bookmark';
         })[0] || null;
-      resolve(b);
+      if (b) return resolve(b);
+      // Fallback: walk the full tree and compare normalizeUrl so variants like
+      // https://example.com/ vs https://example.com?fbclid=.. are treated as duplicates.
+      // chrome.bookmarks.getTree gives the entire tree for the walk.
+      chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        const target = normalizeUrl(url);
+        const nodes2 = tree as unknown as ChromeBookmarkNode[];
+        let found: ChromeBookmarkNode | null = null;
+        const isBm = (n: ChromeBookmarkNode): boolean => {
+          if (n.type === 'bookmark') return true;
+          if (n.type === 'folder') return false;
+          return Boolean(n.url);
+        };
+        const walk = (n: ChromeBookmarkNode): void => {
+          if (found) return;
+          if (isBm(n) && n.url && normalizeUrl(n.url) === target) {
+            found = n;
+            return;
+          }
+          (n.children || []).forEach(walk);
+        };
+        (nodes2 || []).forEach(walk);
+        resolve(found);
+      });
+    });
+  });
+}
+
+// Find a bookmark whose normalized URL matches (authoritative duplicate check for capture).
+// Uses chrome.bookmarks.getTree + normalizeUrl so capture reliably blocks re-bookmarking.
+export function findBookmarkByNormalizedUrl(url: string): Promise<ChromeBookmarkNode | null> {
+  return new Promise<ChromeBookmarkNode | null>((resolve, reject) => {
+    // chrome.bookmarks.getTree returns the full live tree, so nested folders are covered too.
+    chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      const target = normalizeUrl(url);
+      const nodes = tree as unknown as ChromeBookmarkNode[];
+      let found: ChromeBookmarkNode | null = null;
+      const isBm = (n: ChromeBookmarkNode): boolean => {
+        if (n.type === 'bookmark') return true;
+        if (n.type === 'folder') return false;
+        return Boolean(n.url);
+      };
+      const walk = (n: ChromeBookmarkNode): void => {
+        if (found) return;
+        if (isBm(n) && n.url && normalizeUrl(n.url) === target) {
+          found = n;
+          return;
+        }
+        (n.children || []).forEach(walk);
+      };
+      (nodes || []).forEach(walk);
+      resolve(found);
     });
   });
 }

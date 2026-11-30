@@ -144,6 +144,7 @@ interface BookmarkSummary {
 }
 
 /* Verify ticket stashed after auto-move: Keep / Move elsewhere / Undo. */
+// Extended with duplicate info so capture can notify "already bookmarked" with its location.
 interface PendingVerification {
   bookmarkId: string;
   title: string;
@@ -158,6 +159,12 @@ interface PendingVerification {
   bucket?: 'account' | 'device';
   /* Full folder path (e.g. Bookmarks bar / Learning); toast shows the hierarchy. */
   targetParentPath?: string;
+  /* True when the URL was already bookmarked before capture; shows "already bookmarked" toast. */
+  wasDuplicate?: boolean;
+  /* Folder name where the duplicate already lived; shown in the duplicate toast. */
+  existingParentName?: string;
+  /* Full folder path where the duplicate already lived; shown in the duplicate toast. */
+  existingParentPath?: string;
 }
 
 /* chrome.storage.local shape; all fields optional so empty storage is valid. */

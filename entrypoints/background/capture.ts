@@ -3,7 +3,7 @@ import { DEFAULT_CLASSIFIER_PROMPT, FALLBACK_FOLDER, STORAGE_KEYS as K } from '.
 import { resolveTargetBucket } from '../../lib/analysis';
 import { isReservedFolderName } from '../../lib/protected';
 import {
-  findBookmarkByUrl,
+  findBookmarkByNormalizedUrl,
   findFolderWithPath,
   getBucketContext,
   getOrCreateFolder,
@@ -13,7 +13,52 @@ import { showVerifyToast } from '../../lib/verify_overlay';
 import { classify, getActiveTab, getExcerpt } from './classify';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
+// Resolve the folder name/path where a duplicate bookmark already lives (for the toast location).
+// Uses chrome.bookmarks.getTree via findFolderWithPath so the toast shows the exact hierarchy.
+function resolveExistingLocation(
+  existing: ChromeBookmarkNode | null,
+): Promise<{ name: string; path: string }> {
+  if (!existing || !existing.parentId) return Promise.resolve({ name: '', path: '' });
+  // chrome.bookmarks.getTree gives the full tree to walk for the parent folder path.
+  return findFolderWithPath(null, existing.parentId).then(
+    (ctx: { folder: ChromeBookmarkNode | null; path: string }) => ({
+      name: (ctx.folder && ctx.folder.title) || '',
+      path: ctx.path || '',
+    }),
+  );
+}
+
+// Build a duplicate pending that points at where the bookmark already lives (no create/move).
+// Used when the URL is already bookmarked so both toasts can show the existing location.
+function buildDuplicatePending(
+  tab: chrome.tabs.Tab,
+  url: string,
+  existing: ChromeBookmarkNode,
+  existingLoc: { name: string; path: string },
+  bucket: 'account' | 'device',
+): PendingVerification {
+  const pending: PendingVerification = {
+    bookmarkId: existing.id,
+    title: tab.title || existing.title || url,
+    url: existing.url || url,
+    previousParentId: existing.parentId ?? null,
+    // Keep the bookmark in its current folder; do not move or create a second entry.
+    targetParentId: existing.parentId || '',
+    targetParentName: existingLoc.name || 'Folder',
+    reason: 'Already bookmarked',
+    source: 'duplicate',
+    timestamp: Date.now(),
+    bucket: bucket,
+    targetParentPath: existingLoc.path || existingLoc.name || 'Bookmarks bar',
+    wasDuplicate: true,
+    existingParentName: existingLoc.name || undefined,
+    existingParentPath: existingLoc.path || undefined,
+  };
+  return pending;
+}
+
 // Main shortcut flow: tab -> classify -> move/create -> stash pending for verification.
+// When the URL was already bookmarked, does not create/move; returns a duplicate ticket with the existing location.
 export function captureActiveTab(): Promise<PendingVerification> {
   return ensureDefaults()
     .then(() => {
@@ -36,7 +81,7 @@ export function captureActiveTab(): Promise<PendingVerification> {
           );
           return Promise.all([
             getBucketContext(bucket),
-            findBookmarkByUrl(url),
+            findBookmarkByNormalizedUrl(url),
             getExcerpt(tab),
           ]).then(
             (
@@ -51,6 +96,19 @@ export function captureActiveTab(): Promise<PendingVerification> {
                 barId = ctx.barId,
                 existing = parts[1],
                 excerpt = parts[2];
+              // If the URL is already bookmarked, stop here: notify with the existing location, do not create/move.
+              if (existing) {
+                return resolveExistingLocation(existing).then((existingLoc) => {
+                  const pending = buildDuplicatePending(tab, url, existing, existingLoc, bucket);
+                  return storageSet({ [K.pending]: pending }).then(() => {
+                    notifyPanel();
+                    // In-page toast shows "Already bookmarked" with the existing hierarchy; side panel shows the same location.
+                    // Fire-and-forget: restricted pages cannot host the toast and keep the tab untouched.
+                    void showVerifyToast(tab.id as number, pending);
+                    return pending;
+                  });
+                });
+              }
               const input: ClassifyInput = {
                 title: title,
                 url: url,
@@ -77,7 +135,7 @@ export function captureActiveTab(): Promise<PendingVerification> {
                   );
                 return targetPromise.then((targetParentId: string) => {
                   return moveOrCreateBookmark({
-                    existingId: existing ? existing.id : null,
+                    existingId: null,
                     title: title,
                     url: url,
                     targetParentId: targetParentId,
@@ -88,7 +146,7 @@ export function captureActiveTab(): Promise<PendingVerification> {
                           bookmarkId: saved.id,
                           title: title,
                           url: url,
-                          previousParentId: existing ? (existing.parentId ?? null) : null,
+                          previousParentId: null,
                           targetParentId: targetParentId,
                           targetParentName: (ctx.folder && ctx.folder.title) || 'Folder',
                           reason: pick.reason || '',
@@ -96,6 +154,7 @@ export function captureActiveTab(): Promise<PendingVerification> {
                           timestamp: Date.now(),
                           bucket: bucket,
                           targetParentPath: ctx.path,
+                          wasDuplicate: false,
                         };
                         return storageSet({ [K.pending]: pending }).then(() => {
                           notifyPanel();

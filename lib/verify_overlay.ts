@@ -11,6 +11,12 @@ export interface VerifyToastPayload {
   bucket?: 'account' | 'device';
   /* Full folder path (e.g. Bookmarks bar / Learning); rendered as the hierarchy. */
   targetParentPath?: string;
+  /* True when URL was already bookmarked; toast shows "already bookmarked" with existing location. */
+  wasDuplicate?: boolean;
+  /* Folder name where duplicate already lived; shown in duplicate toast. */
+  existingParentName?: string;
+  /* Full folder path where duplicate already lived; shown in duplicate toast. */
+  existingParentPath?: string;
 }
 
 /* Remove the toast host if present; runs in the tab via chrome.scripting. */
@@ -25,6 +31,8 @@ export function removeVerifyToast(): void {
 }
 
 /* Render or refresh the verify toast; runs in the tab via chrome.scripting, self-contained. */
+// Shows "Already bookmarked" with the existing folder path when wasDuplicate is true; otherwise shows "Saved".
+// Duplicate toast intentionally omits Keep/Undo because no bookmark was created or moved.
 export function renderVerifyToast(payload: VerifyToastPayload): void {
   try {
     const HOST_ID = 'sbm-verify-host';
@@ -37,12 +45,24 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     let shadow = host.shadowRoot;
     if (!shadow) shadow = host.attachShadow({ mode: 'open' });
     const title = String(payload.title || 'Bookmark');
+    const isDuplicate = payload.wasDuplicate === true;
     const folder = String(payload.targetParentName || 'Folder');
     const reason = String(payload.reason || '');
     const source = String(payload.source || '');
     const bucket =
       payload.bucket === 'device' ? 'device' : payload.bucket === 'account' ? 'account' : '';
-    const path = String(payload.targetParentPath || folder);
+    // For duplicates, prefer the existing location (where the page already was) over the new target.
+    const path = isDuplicate
+      ? String(payload.existingParentPath || payload.targetParentPath || folder)
+      : String(payload.targetParentPath || folder);
+    const headerText = isDuplicate ? 'Already bookmarked' : 'Saved';
+    const headerIcon = isDuplicate ? '\u2139\uFE0F' : '\u{1F4CC}';
+    // Duplicate toast has no Keep/Undo — informational only, listing the existing location.
+    const rowHtml = isDuplicate
+      ? ''
+      : '<div class="row"><button class="btn btn-primary" data-testid="keep">Keep</button>' +
+        '<button class="btn btn-secondary" data-testid="undo">Undo</button>' +
+        '<span class="hint">Esc keeps</span></div>';
     shadow.innerHTML =
       '<style>' +
       ':host{all:initial;display:block;position:fixed;bottom:16px;right:16px;z-index:2147483647;}' +
@@ -73,19 +93,25 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
       '</style>' +
       '<div class="card" role="status" aria-live="polite" aria-label="Verify placement">' +
       '<div class="head">' +
-      '<div class="title"><span aria-hidden="true">📌</span><span data-testid="saved">Saved</span></div>' +
+      '<div class="title"><span aria-hidden="true" data-testid="header-icon"></span><span data-testid="saved"></span></div>' +
       '<button class="dismiss" data-testid="close" aria-label="Dismiss and keep">✕</button>' +
       '</div>' +
       '<div class="folder" data-testid="folder"></div>' +
       '<div class="meta"><span class="badge" data-testid="bucket-badge" hidden></span><span class="path" data-testid="path"></span></div>' +
       '<div class="reason"><span class="badge" data-testid="badge" hidden></span> <span data-testid="reason"></span></div>' +
-      '<div class="row"><button class="btn btn-primary" data-testid="keep">Keep</button>' +
-      '<button class="btn btn-secondary" data-testid="undo">Undo</button>' +
-      '<span class="hint">Esc keeps</span></div>' +
+      rowHtml +
       '<div class="error" data-testid="error" role="alert"></div>' +
       '</div>';
+    // Fill header icon + text for Saved vs Already bookmarked.
+    const headerIconEl = shadow.querySelector('[data-testid="header-icon"]') as HTMLElement | null;
+    if (headerIconEl) headerIconEl.textContent = headerIcon;
+    const savedEl = shadow.querySelector('[data-testid="saved"]') as HTMLElement | null;
+    if (savedEl) savedEl.textContent = headerText;
     const folderEl = shadow.querySelector('[data-testid="folder"]') as HTMLElement | null;
-    if (folderEl) folderEl.textContent = '\u201C' + title + '\u201D \u2192 ' + folder;
+    if (folderEl)
+      folderEl.textContent = isDuplicate
+        ? '\u201C' + title + '\u201D is already in ' + (payload.existingParentName || path)
+        : '\u201C' + title + '\u201D \u2192 ' + folder;
     const bucketEl = shadow.querySelector('[data-testid="bucket-badge"]') as HTMLElement | null;
     if (bucketEl) {
       if (bucket) {
@@ -114,6 +140,53 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     const closeBtn = shadow.querySelector('[data-testid="close"]') as HTMLButtonElement | null;
     const errorEl = shadow.querySelector('[data-testid="error"]') as HTMLElement | null;
     if (errorEl) errorEl.textContent = '';
+    // Dismiss-only for duplicates: clears the stored pending ticket via chrome.runtime and tears down the toast.
+    // No Keep/Undo UI is shown because nothing was moved; this silently acknowledges the duplicate.
+    const dismissDuplicate = (): void => {
+      try {
+        // chrome.runtime.sendMessage talks to the MV3 service worker to clear the pending ticket.
+        const p = chrome.runtime.sendMessage({ type: 'KEEP_PENDING' }) as
+          Promise<unknown> | undefined;
+        if (p && typeof p.then === 'function') p.catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+      try {
+        const h = document.getElementById(HOST_ID);
+        if (h) h.remove();
+      } catch {
+        /* ignore */
+      }
+      try {
+        document.removeEventListener('keydown', onEscDup);
+      } catch {
+        /* ignore */
+      }
+    };
+    const onEscDup = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') dismissDuplicate();
+    };
+    if (isDuplicate) {
+      // No Keep/Undo to wire; close (×) and Esc just tear down the informational toast.
+      if (closeBtn) closeBtn.addEventListener('click', dismissDuplicate);
+      document.addEventListener('keydown', onEscDup);
+      try {
+        const win3 = window as unknown as {
+          __sbmVerifyOnEsc?: typeof onEscDup | null;
+        };
+        if (win3.__sbmVerifyOnEsc) document.removeEventListener('keydown', win3.__sbmVerifyOnEsc);
+        win3.__sbmVerifyOnEsc = onEscDup;
+      } catch {
+        /* ignore */
+      }
+      // Focus dismiss for keyboard users without stealing scroll.
+      try {
+        if (closeBtn) closeBtn.focus({ preventScroll: true });
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     // Send Keep/Undo to background and tear down the toast; failures surface inline.
     const act = (type: string): void => {
       if (keepBtn) keepBtn.disabled = true;
@@ -198,6 +271,7 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
 }
 
 /* Inject the verify toast into the captured tab; no-op on restricted pages. */
+// Passes duplicate location through when the URL was already bookmarked so the toast can show it.
 export function showVerifyToast(tabId: number, pending: PendingVerification): Promise<void> {
   if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();
   const payload: VerifyToastPayload = {
@@ -207,6 +281,9 @@ export function showVerifyToast(tabId: number, pending: PendingVerification): Pr
     source: pending.source,
     bucket: pending.bucket,
     targetParentPath: pending.targetParentPath,
+    wasDuplicate: pending.wasDuplicate,
+    existingParentName: pending.existingParentName,
+    existingParentPath: pending.existingParentPath,
   };
   // chrome.scripting runs the toast function in the tab; fails quietly on restricted pages.
   return chrome.scripting

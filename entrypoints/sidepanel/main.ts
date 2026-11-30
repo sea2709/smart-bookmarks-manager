@@ -5348,6 +5348,7 @@ function bind(): void {
               pid = findParentId(lastTree, pid);
             }
           }
+          // Duplicate toast shows only on the page (verify_overlay); side panel stays silent to avoid double toast.
           refreshTree();
         } else $('captureError').textContent = r.error || 'capture failed';
       })
