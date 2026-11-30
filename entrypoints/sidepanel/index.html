@@ -1,4 +1,4 @@
-<!-- Side-panel page: browse hierarchy (1), bookmark chat (2), analyze (3), verify placement (4). -->
+<!-- Side-panel page: browse + bookmark chat merged (1), analyze (2), verify placement (3). -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -8,14 +8,14 @@
   </head>
   <body>
     <main class="panel">
-      <!-- Section 1: Browse bookmarks hierarchy — folders nested, browse/move/delete. -->
+      <!-- Section 1: Browse bookmarks hierarchy + Bookmark chat merged — single bucket drives both. -->
       <details class="section" id="browseSection" open>
         <summary class="section-header">
-          <span class="section-title">📂 Browse bookmarks</span>
+          <span class="section-title">📂 Browse bookmarks & 💬 Bookmark chat</span>
           <span class="section-hint" id="treeCount" aria-live="polite"></span>
           <span class="section-caret" aria-hidden="true">▾</span>
         </summary>
-        <div class="section-body browse-body">
+        <div class="section-body browse-body merged-body">
           <div class="toolbar">
             <div class="search-wrap">
               <input
@@ -38,6 +38,20 @@
             </div>
             <span id="searchCount" class="search-count" aria-live="polite"></span>
             <button id="refreshTreeBtn" type="button" title="Reload bookmark tree">↻</button>
+            <button
+              id="toggleChatBtn"
+              type="button"
+              class="toolbar-btn toggle-chat-btn"
+              aria-expanded="false"
+              aria-controls="chatOverlay"
+              title="Toggle Bookmark chat overlay"
+              aria-keyshortcuts="Control+Shift+C Meta+Shift+C"
+            >
+              <span class="toggle-chat-label">💬 Chat</span>
+              <span id="chatPendingDot" class="pending-dot" hidden aria-label="1 pending action">
+                •
+              </span>
+            </button>
           </div>
           <div class="toolbar bucket-row">
             <div class="segmented" role="tablist" aria-label="Filter by bookmark bucket">
@@ -75,21 +89,125 @@
               </button>
             </div>
             <span class="bucket-hint muted" id="bucketHint">Device (local)</span>
+            <span
+              id="chatDuplicateBadge"
+              class="dup-badge muted"
+              title="Precomputed duplicates for this bucket"
+              hidden
+            ></span>
           </div>
           <div class="toolbar">
             <button id="expandAllBtn" type="button" class="toolbar-btn">Expand all</button>
             <button id="collapseAllBtn" type="button" class="toolbar-btn">Collapse all</button>
             <span class="muted hint-inline">Drag onto a folder to move</span>
           </div>
-          <div
-            id="bookmarkTree"
-            class="tree"
-            role="tree"
-            aria-label="Bookmark hierarchy"
-            aria-live="polite"
-            aria-multiselectable="false"
-          ></div>
+
+          <!-- Tree + chat overlay: toggle button below shows chat over the tree. -->
+          <div class="tree-wrap">
+            <div
+              id="bookmarkTree"
+              class="tree"
+              role="tree"
+              aria-label="Bookmark hierarchy"
+              aria-live="polite"
+              aria-multiselectable="false"
+            ></div>
+
+            <!-- Bookmark chat overlay: covers tree, toggled by button next to Settings. -->
+            <div
+              id="chatOverlay"
+              class="chat-overlay"
+              hidden
+              role="dialog"
+              aria-label="Bookmark chat"
+            >
+              <div class="chat-overlay-head">
+                <div class="chat-sub-header">
+                  <span class="chat-sub-title">💬 Bookmark chat</span>
+                  <span class="section-hint" id="chatHint"></span>
+                </div>
+                <button
+                  id="closeChatBtn"
+                  type="button"
+                  class="chat-close-btn"
+                  title="Close bookmark chat"
+                  aria-label="Close bookmark chat"
+                >
+                  ✕
+                </button>
+              </div>
+              <p class="hint">
+                Ask anything about your bookmarks — or tell it to create, move, edit, or delete
+                folders and bookmarks in the selected bucket. Review proposals before they apply.
+              </p>
+              <div class="chat-log-wrap">
+                <div
+                  id="chatLog"
+                  class="chat-log"
+                  aria-live="polite"
+                  aria-label="Bookmark chat history"
+                ></div>
+                <button
+                  id="chatJumpBottom"
+                  type="button"
+                  class="jump-bottom"
+                  hidden
+                  aria-label="Jump to latest message"
+                >
+                  ↓ New
+                </button>
+              </div>
+              <div class="chat-suggestions" id="chatSuggestions"></div>
+              <form id="chatForm" class="chat-form">
+                <textarea
+                  id="chatInput"
+                  rows="2"
+                  placeholder="Ask or tell — e.g. “move AI article to Learning” or “how many folders?”"
+                  aria-label="Message the bookmark assistant"
+                  aria-describedby="chatInputHint"
+                ></textarea>
+                <div class="chat-input-meta">
+                  <span id="chatInputHint" class="muted chat-input-hint"
+                    >Enter to send · Shift+Enter for new line</span
+                  >
+                  <span id="chatOfflineBadge" class="offline-badge" hidden
+                    >Offline · rule-based</span
+                  >
+                </div>
+                <div class="row chat-input-row">
+                  <button id="chatSendBtn" type="submit" disabled>Send</button>
+                  <button id="chatClearBtn" type="button" class="btn-secondary" disabled>
+                    Clear chat
+                  </button>
+                </div>
+              </form>
+              <p id="chatError" class="error" role="alert"></p>
+              <section
+                id="chatPendingCard"
+                class="chat-pending"
+                hidden
+                aria-live="polite"
+                aria-label="Chat action preview"
+              >
+                <div class="chat-pending-head">
+                  <h3 id="chatPendingTitle" tabindex="-1">Preview — review before applying</h3>
+                  <span id="chatPendingBucket" class="pending-bucket muted"></span>
+                </div>
+                <p id="chatPendingSummary" class="muted"></p>
+                <p id="chatPendingWarning" class="pending-warning" hidden role="alert"></p>
+                <ul id="chatPendingList" class="chat-actions"></ul>
+                <div class="row">
+                  <button id="chatApplyBtn" type="button">Apply changes</button>
+                  <button id="chatDiscardBtn" type="button" class="btn-secondary">Discard</button>
+                  <span id="chatPendingCount" class="muted pending-count"></span>
+                </div>
+                <p id="chatApplyError" class="error" role="alert"></p>
+              </section>
+            </div>
+          </div>
+
           <p id="treeError" class="error" role="alert"></p>
+
           <!-- Quick actions: capture + settings live in Browse so this section is the single home for bookmark workflows. -->
           <div class="toolbar browse-actions">
             <button id="captureBtn" type="button">📸 Capture active tab</button>
@@ -104,126 +222,7 @@
         </div>
       </details>
 
-      <!-- Section 2: Bookmark chat — move/create/edit/delete folders & bookmarks + Q&A about bookmarks. -->
-      <details class="section" id="chatSection" open>
-        <summary class="section-header">
-          <span class="section-title">💬 Bookmark chat</span>
-          <span class="section-hint" id="chatHint"></span>
-          <span class="section-caret" aria-hidden="true">▾</span>
-        </summary>
-        <div class="section-body chat-body">
-          <p class="hint">
-            Ask anything about your bookmarks — or tell it to create, move, edit, or delete folders
-            and bookmarks. Review proposals before they apply.
-          </p>
-          <div class="toolbar bucket-row chat-bucket-row">
-            <div class="segmented" role="tablist" aria-label="Filter chat by bucket">
-              <button
-                type="button"
-                class="seg-btn is-active"
-                data-chat-bucket="device"
-                role="tab"
-                aria-selected="true"
-                id="chat-bucket-device"
-                title="Only on this device (local)"
-              >
-                Device
-              </button>
-              <button
-                type="button"
-                class="seg-btn"
-                data-chat-bucket="account"
-                role="tab"
-                aria-selected="false"
-                id="chat-bucket-account"
-                title="In my Google account (synced)"
-              >
-                Account
-              </button>
-              <button
-                type="button"
-                class="seg-btn"
-                data-chat-bucket="all"
-                role="tab"
-                aria-selected="false"
-                id="chat-bucket-all"
-              >
-                All
-              </button>
-            </div>
-            <span class="bucket-hint muted" id="chatBucketHint">Device (local)</span>
-            <span
-              id="chatDuplicateBadge"
-              class="dup-badge muted"
-              title="Precomputed duplicates for this bucket"
-              hidden
-            ></span>
-          </div>
-          <div class="chat-log-wrap">
-            <div
-              id="chatLog"
-              class="chat-log"
-              aria-live="polite"
-              aria-label="Bookmark chat history"
-            ></div>
-            <button
-              id="chatJumpBottom"
-              type="button"
-              class="jump-bottom"
-              hidden
-              aria-label="Jump to latest message"
-            >
-              ↓ New
-            </button>
-          </div>
-          <div class="chat-suggestions" id="chatSuggestions"></div>
-          <form id="chatForm" class="chat-form">
-            <textarea
-              id="chatInput"
-              rows="2"
-              placeholder="Ask or tell — e.g. “move AI article to Learning” or “how many folders?”"
-              aria-label="Message the bookmark assistant"
-              aria-describedby="chatInputHint"
-            ></textarea>
-            <div class="chat-input-meta">
-              <span id="chatInputHint" class="muted chat-input-hint"
-                >Enter to send · Shift+Enter for new line</span
-              >
-              <span id="chatOfflineBadge" class="offline-badge" hidden>Offline · rule-based</span>
-            </div>
-            <div class="row chat-input-row">
-              <button id="chatSendBtn" type="submit" disabled>Send</button>
-              <button id="chatClearBtn" type="button" class="btn-secondary" disabled>
-                Clear chat
-              </button>
-            </div>
-          </form>
-          <p id="chatError" class="error" role="alert"></p>
-          <section
-            id="chatPendingCard"
-            class="chat-pending"
-            hidden
-            aria-live="polite"
-            aria-label="Chat action preview"
-          >
-            <div class="chat-pending-head">
-              <h3 id="chatPendingTitle" tabindex="-1">Preview — review before applying</h3>
-              <span id="chatPendingBucket" class="pending-bucket muted"></span>
-            </div>
-            <p id="chatPendingSummary" class="muted"></p>
-            <p id="chatPendingWarning" class="pending-warning" hidden role="alert"></p>
-            <ul id="chatPendingList" class="chat-actions"></ul>
-            <div class="row">
-              <button id="chatApplyBtn" type="button">Apply changes</button>
-              <button id="chatDiscardBtn" type="button" class="btn-secondary">Discard</button>
-              <span id="chatPendingCount" class="muted pending-count"></span>
-            </div>
-            <p id="chatApplyError" class="error" role="alert"></p>
-          </section>
-        </div>
-      </details>
-
-      <!-- Section 3: Analyze & Cleanup — findings & direct cleanup. -->
+      <!-- Section 2: Analyze & Cleanup — findings & direct cleanup. -->
       <details class="section" id="auditSection" open>
         <summary class="section-header">
           <span class="section-title">📊 Analyze & Cleanup</span>
@@ -297,7 +296,7 @@
         </div>
       </details>
 
-      <!-- Section 4: Verify placement — after capture auto-move; organizing lives in Bookmark chat. -->
+      <!-- Section 3: Verify placement — after capture auto-move; organizing lives in Bookmark chat. -->
       <details class="section" id="verifySection" open>
         <summary class="section-header">
           <span class="section-title">✅ Verify placement</span>

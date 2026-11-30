@@ -1,4 +1,4 @@
-/* Side-panel controller: hierarchy browser (1) + bookmark chat (2) + analyze (3) + verify (4). */
+/* Side-panel controller: browse+chat merged (1) + analyze (2) + verify (3). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
 import {
@@ -56,9 +56,6 @@ let chatHistory: BookmarkChatTurn[] = [];
 let pendingChatPlan: BookmarkChatPlan | null = null;
 // True while a chat request is in flight; disables the send button to prevent doubles.
 let chatBusy = false;
-// Selected chat bucket: all | account (synced) | device (local) — scopes chat snapshot.
-// Defaults to device (local) so chat opens scoped to the local bucket.
-let chatBucket: 'all' | 'account' | 'device' = 'device';
 // True when chat log is scrolled near bottom; auto-scroll only in this state.
 let chatNearBottom = true;
 // True when last chat plan came from offline fallback (shows offline badge).
@@ -978,20 +975,16 @@ function renderMovePickerList(bookmarkId: string, currentParentId: string, query
 function applyTree(tree: ChromeBookmarkNode[]): void {
   lastTree = tree || [];
   folderOptions = buildFolderOptions(lastTree);
-  // Sync chat bucket hint to new tree counts.
-  if (typeof chatBucket !== 'undefined') {
-    // Small timeout to ensure chatBucket is initialized on first load.
+  // Sync unified bucket hint (browse+chat share one bucket) to new tree counts.
+  if (typeof bucketFilter !== 'undefined') {
+    // bucketFilter is defined at module top; keep guarded for first-load ordering.
     try {
       const chatHint = $('chatHint') as HTMLElement | null;
       if (chatHint) {
         const snap = buildChatSnapshot();
+        const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
         chatHint.textContent =
-          snap.folders.length +
-          ' folders · ' +
-          snap.bookmarks.length +
-          ' bookmarks (' +
-          chatBucketLabel(chatBucket) +
-          ')';
+          bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
       }
     } catch {
       // ignore missing chat element on first load
@@ -1560,7 +1553,7 @@ function isDescendant(tree: ChromeBookmarkNode[], ancestorId: string, targetId: 
 /* ---------- Bookmark chat — conversational moves/creates/edits + Q&A ---------- */
 
 // Build the compact folder/bookmark snapshot the chat model needs from the live tree; keeps all Chrome fields.
-// Scoped to the active chatBucket via filterTreeByBucket; duplicateInfo is precomputed on scoped full list before truncation.
+// Scoped to the active bucketFilter via filterTreeByBucket; duplicateInfo is precomputed on scoped full list before truncation.
 // Every entry is tagged with its bucket so duplicate grouping stays per-bucket even for 'all'.
 function buildChatSnapshot(): {
   folders: { id: string; title: string; path: string; bucket?: 'account' | 'device' }[];
@@ -1602,10 +1595,10 @@ function buildChatSnapshot(): {
       (node.children || []).forEach((c) => walk(c, path));
     }
   };
-  const scoped = filterTreeByBucket(lastTree || [], chatBucket);
+  const scoped = filterTreeByBucket(lastTree || [], bucketFilter);
   const bucketOf = buildBucketOf(scoped || []);
   // Single-bucket scoped trees mislabel via split; force the requested bucket.
-  const forceBucket = chatBucket;
+  const forceBucket = bucketFilter;
   if (forceBucket !== 'all') bucketOf.forEach((_, id) => bucketOf.set(id, forceBucket));
   (scoped || []).forEach((n) => walk(n, ''));
   const duplicateInfo = buildDuplicateInfo(bookmarksWithPath, folders, bucketOf);
@@ -1733,16 +1726,16 @@ function renderChatEmpty(): void {
   empty.setAttribute('role', 'status');
   const p = document.createElement('p');
   p.style.margin = '0';
-  if (snap.bookmarks.length === 0 && chatBucket !== 'all') {
+  if (snap.bookmarks.length === 0 && bucketFilter !== 'all') {
     p.textContent =
-      chatBucket === 'account'
+      bucketFilter === 'account'
         ? 'No bookmarks in this Google account bucket.'
         : 'No bookmarks on this device bucket.';
     const switchBtn = document.createElement('button');
     switchBtn.type = 'button';
     switchBtn.className = 'toolbar-btn';
     switchBtn.textContent = 'Switch to All →';
-    switchBtn.addEventListener('click', () => setChatBucket('all'));
+    switchBtn.addEventListener('click', () => setUnifiedBucket('all'));
     const cta = document.createElement('div');
     cta.className = 'empty-cta';
     cta.appendChild(switchBtn);
@@ -1750,9 +1743,9 @@ function renderChatEmpty(): void {
     empty.appendChild(cta);
   } else {
     const label =
-      chatBucket === 'account'
+      bucketFilter === 'account'
         ? 'Account (synced)'
-        : chatBucket === 'device'
+        : bucketFilter === 'device'
           ? 'Device (local)'
           : 'All';
     p.textContent = `No messages yet in ${label}. Ask about ${snap.bookmarks.length} bookmarks or try “Are there duplicates?”.`;
@@ -1828,11 +1821,11 @@ function appendChatBubble(role: 'user' | 'assistant', text: string): HTMLElement
   time.className = 'msg-time';
   time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   meta.appendChild(time);
-  if (role === 'assistant' && chatBucket) {
+  if (role === 'assistant' && bucketFilter) {
     const b = document.createElement('span');
     b.className = 'msg-bucket';
     b.textContent =
-      chatBucket === 'account' ? 'Account' : chatBucket === 'device' ? 'Device' : 'All';
+      bucketFilter === 'account' ? 'Account' : bucketFilter === 'device' ? 'Device' : 'All';
     meta.appendChild(b);
   }
   // Copy button — visible on hover/focus, keeps chat decluttered.
@@ -1997,6 +1990,7 @@ function hideChatPending(): void {
   const countEl = $('chatPendingCount') as HTMLElement | null;
   if (countEl) countEl.textContent = '';
   pendingChatPlan = null;
+  syncChatPendingBadge();
   const input = $('chatInput') as HTMLTextAreaElement | null;
   if (input && !chatBusy) input.focus();
 }
@@ -2013,12 +2007,14 @@ function showChatPending(plan: BookmarkChatPlan): void {
   const countEl = $('chatPendingCount') as HTMLElement | null;
   if (!card || !list) return;
   pendingChatPlan = plan;
+  syncChatPendingBadge();
   list.innerHTML = '';
   const hasActions = plan.actions && plan.actions.length > 0;
   const deletes = (plan.actions || []).filter(
     (op) => op.op === 'delete_bookmark' || op.op === 'delete_folder',
   ).length;
-  const label = chatBucket === 'account' ? 'Account' : chatBucket === 'device' ? 'Device' : 'All';
+  const label =
+    bucketFilter === 'account' ? 'Account' : bucketFilter === 'device' ? 'Device' : 'All';
   if (titleEl)
     titleEl.textContent = `Preview — ${hasActions ? plan.actions!.length : 0} action${plan.actions!.length === 1 ? '' : 's'} in ${label}`;
   if (bucketEl) bucketEl.textContent = label;
@@ -2102,13 +2098,8 @@ function setChatBusy(busy: boolean): void {
   if (hint && busy) hint.textContent = 'Thinking…';
   else if (hint && lastTree) {
     const snap = buildChatSnapshot();
-    hint.textContent =
-      snap.folders.length +
-      ' folders · ' +
-      snap.bookmarks.length +
-      ' bookmarks (' +
-      chatBucketLabel(chatBucket) +
-      ')';
+    const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+    hint.textContent = bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
   }
 }
 
@@ -2205,7 +2196,7 @@ function submitChatMessage(text: string): void {
       folders: snap.folders,
       bookmarks: snap.bookmarks,
       duplicateInfo: snap.duplicateInfo,
-      bucket: chatBucket,
+      bucket: bucketFilter,
     });
     removeTypingIndicator();
     setChatBusy(false);
@@ -2216,20 +2207,16 @@ function submitChatMessage(text: string): void {
     renderChatSuggestions();
     updateChatInputState();
     const hint = $('chatHint') as HTMLElement | null;
-    if (hint)
-      hint.textContent =
-        snap.folders.length +
-        ' folders · ' +
-        snap.bookmarks.length +
-        ' bookmarks (' +
-        chatBucketLabel(chatBucket) +
-        ')';
+    if (hint) {
+      const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+      hint.textContent = bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
+    }
   };
   send({
     type: 'CHAT_PREVIEW',
     history: chatHistory.slice(),
     userMessage: msgText,
-    bucket: chatBucket,
+    bucket: bucketFilter,
   })
     .then((r: PanelResponse) => {
       removeTypingIndicator();
@@ -2253,14 +2240,10 @@ function submitChatMessage(text: string): void {
       updateChatInputState();
       const hint = $('chatHint') as HTMLElement | null;
       const snap = buildChatSnapshot();
-      if (hint)
-        hint.textContent =
-          snap.folders.length +
-          ' folders · ' +
-          snap.bookmarks.length +
-          ' bookmarks (' +
-          chatBucketLabel(chatBucket) +
-          ')';
+      if (hint) {
+        const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+        hint.textContent = bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
+      }
       // Keep history bounded for future turns.
       if (chatHistory.length > 30) chatHistory = chatHistory.slice(-20);
     })
@@ -4911,69 +4894,60 @@ function setAuditBucket(next: 'all' | 'account' | 'device'): void {
 
 // Label for the active chat bucket as shown in the hint row.
 // Chat stays in its selected bucket until the user switches; history is kept.
-function chatBucketLabel(b: 'all' | 'account' | 'device'): string {
+function bucketLabel(b: 'all' | 'account' | 'device'): string {
   if (b === 'all') return 'All — both buckets';
   if (b === 'account') return 'Account (synced)';
   return 'Device (local)';
 }
 
-// Sync chat bucket segmented control and hint.
-function syncChatBucketUI(): void {
-  const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('#chatSection .seg-btn'));
+// Sync unified bucket segmented control and hint (browse + chat share one bucket).
+function syncUnifiedBucketUI(): void {
+  const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('#browseSection .seg-btn'));
   btns.forEach((b) => {
-    const active = b.dataset.chatBucket === chatBucket;
+    const active = b.dataset.filter === bucketFilter;
     b.classList.toggle('is-active', active);
     b.setAttribute('aria-selected', String(active));
   });
-  const hint = $('chatBucketHint') as HTMLElement | null;
-  if (hint) hint.textContent = chatBucketLabel(chatBucket);
+  const hint = $('bucketHint') as HTMLElement | null;
+  if (hint) hint.textContent = bucketLabel(bucketFilter);
   const chatHint = $('chatHint') as HTMLElement | null;
   if (chatHint && lastTree) {
     const snap = buildChatSnapshot();
-    chatHint.textContent =
-      snap.folders.length +
-      ' folders · ' +
-      snap.bookmarks.length +
-      ' bookmarks ' +
-      '(' +
-      chatBucketLabel(chatBucket) +
-      ')';
+    const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+    chatHint.textContent = bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
   }
 }
 
-// Change chat bucket; updates next chat snapshot, shows banner, and refreshes suggestions.
-function setChatBucket(next: 'all' | 'account' | 'device'): void {
-  if (chatBucket === next) return;
-  const prev = chatBucket;
-  chatBucket = next;
-  syncChatBucketUI();
-  // Refresh hint immediately so counts reflect new bucket.
-  const snap = buildChatSnapshot();
+// Global unified bucket setter for empty states (switch to All).
+function setUnifiedBucket(next: 'all' | 'account' | 'device'): void {
+  // Delegate to the same logic as setBucket in bind() via DOM refresh.
+  bucketFilter = next;
+  // Update tree rendering + chat snapshot + hints/suggestions.
+  renderBookmarkTree();
+  syncUnifiedBucketUI();
   chatNearBottom = true;
   renderChatSuggestions();
+  const snap = buildChatSnapshot();
   const chatHint = $('chatHint') as HTMLElement | null;
-  if (chatHint)
-    chatHint.textContent =
-      snap.folders.length +
-      ' folders · ' +
-      snap.bookmarks.length +
-      ' bookmarks (' +
-      chatBucketLabel(chatBucket) +
-      ')';
-  if (snap.bookmarks.length === 0 && chatBucket !== 'all') {
-    const hint = $('chatBucketHint') as HTMLElement | null;
-    if (hint)
-      hint.textContent =
-        chatBucket === 'account'
-          ? 'Account (synced) — no bookmarks in this bucket'
-          : 'Device (local) — no bookmarks in this bucket';
+  if (chatHint) {
+    const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+    chatHint.textContent = bucketLabel(next) + (dup ? ` · ${dup} duplicate groups` : '');
   }
-  const prevLabel = prev === 'all' ? 'All' : prev === 'account' ? 'Account' : 'Device';
-  const nextLabel = next === 'all' ? 'All' : next === 'account' ? 'Account' : 'Device';
-  appendChatBanner(
-    `Switched to ${nextLabel} — prior replies were scoped to ${prevLabel}. New answers will use ${nextLabel} only.`,
-  );
-  // Keep search filter; re-apply to new snapshot context is not needed (existing bubbles stay).
+  const hint = $('bucketHint') as HTMLElement | null;
+  if (hint) {
+    hint.textContent =
+      next === 'all'
+        ? 'All — show both buckets'
+        : next === 'account'
+          ? 'Account (synced)'
+          : 'Device (local)';
+  }
+  // Sync segmented control state if bound.
+  document.querySelectorAll<HTMLButtonElement>('#browseSection .seg-btn').forEach((b) => {
+    const active = b.dataset.filter === next;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
 }
 
 // Run the deterministic audit on the current tree (client-side, instant).
@@ -5177,9 +5151,95 @@ function handleTreeKeydown(e: KeyboardEvent): void {
   }
 }
 
+// Sync the chat toggle badge with pending plan state.
+function syncChatPendingBadge(): void {
+  const btn = $('toggleChatBtn') as HTMLButtonElement | null;
+  const dot = $('chatPendingDot') as HTMLElement | null;
+  if (!btn) return;
+  const hasPending = pendingChatPlan != null && (pendingChatPlan.actions?.length ?? 0) > 0;
+  if (dot) dot.hidden = !hasPending;
+  btn.classList.toggle('has-pending', hasPending);
+  if (hasPending) {
+    btn.title = `Chat — ${pendingChatPlan!.actions!.length} pending action(s), review in chat`;
+  } else {
+    btn.title = 'Toggle Bookmark chat overlay';
+  }
+}
+
+// Trap focus inside chat overlay when open, cycling through focusable controls.
+function trapOverlayFocus(e: KeyboardEvent, overlay: HTMLElement): void {
+  if (e.key !== 'Tab') return;
+  const focusables = overlay.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  );
+  const visible = Array.from(focusables).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement,
+  );
+  if (visible.length === 0) return;
+  const first = visible[0];
+  const last = visible[visible.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+// Toggle bookmark chat overlay on/off; dims tree, inerts it, traps focus inside chat.
+function toggleChatOverlay(force?: boolean): void {
+  const overlay = $('chatOverlay') as HTMLElement | null;
+  const toggle = $('toggleChatBtn') as HTMLButtonElement | null;
+  const treeWrap = document.querySelector('.tree-wrap') as HTMLElement | null;
+  const tree = $('bookmarkTree') as HTMLElement | null;
+  if (!overlay) return;
+  const willOpen = typeof force === 'boolean' ? force : overlay.hidden;
+  overlay.hidden = !willOpen;
+  if (treeWrap) treeWrap.classList.toggle('is-overlay-open', willOpen);
+  if (toggle) toggle.setAttribute('aria-expanded', String(willOpen));
+  if (tree) {
+    // Inert + hide from AT while overlay covers the tree.
+    (tree as unknown as { inert: boolean }).inert = willOpen;
+    tree.setAttribute('aria-hidden', String(willOpen));
+  }
+  if (willOpen) {
+    scrollChatToBottom(false);
+    renderChatSuggestions();
+    syncChatPendingBadge();
+    const input = $('chatInput') as HTMLTextAreaElement | null;
+    if (input) window.setTimeout(() => input.focus(), 0);
+    document.addEventListener('keydown', handleOverlayGlobalKeydown);
+  } else {
+    document.removeEventListener('keydown', handleOverlayGlobalKeydown);
+    if (toggle) toggle.focus();
+  }
+}
+
+// Global Esc and focus-trap delegated handler while overlay is open.
+function handleOverlayGlobalKeydown(e: KeyboardEvent): void {
+  const overlay = $('chatOverlay') as HTMLElement | null;
+  if (!overlay || overlay.hidden) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    toggleChatOverlay(false);
+  } else if (e.key === 'Tab') {
+    trapOverlayFocus(e, overlay);
+  }
+}
+
 // Wire all buttons to background calls; organizing lives in Bookmark chat, verify lives here.
 function bind(): void {
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
+  const toggleBtn = $('toggleChatBtn') as HTMLButtonElement | null;
+  if (toggleBtn) toggleBtn.addEventListener('click', () => toggleChatOverlay());
+  const closeBtn = $('closeChatBtn') as HTMLButtonElement | null;
+  if (closeBtn) closeBtn.addEventListener('click', () => toggleChatOverlay(false));
+  const chatOverlayEl = $('chatOverlay') as HTMLElement | null;
+  if (chatOverlayEl)
+    chatOverlayEl.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape') toggleChatOverlay(false);
+    });
   ($('keepBtn') as HTMLButtonElement).addEventListener('click', () => {
     $('verifyError').textContent = '';
     send({ type: 'KEEP_PENDING' }).then((r: PanelResponse) => {
@@ -5288,6 +5348,11 @@ function bind(): void {
     document.querySelectorAll<HTMLButtonElement>('#browseSection .seg-btn'),
   );
   const setBucket = (filter: 'all' | 'account' | 'device'): void => {
+    if (bucketFilter === filter) {
+      renderBookmarkTree();
+      return;
+    }
+    const prev = bucketFilter;
     bucketFilter = filter;
     segBtns.forEach((b: HTMLButtonElement) => {
       const active = b.dataset.filter === filter;
@@ -5304,6 +5369,32 @@ function bind(): void {
             : 'Device (local)';
     }
     renderBookmarkTree();
+    // Unified bucket: also refresh chat snapshot/hints/suggestions for same bucket.
+    syncUnifiedBucketUI();
+    chatNearBottom = true;
+    renderChatSuggestions();
+    const snap = buildChatSnapshot();
+    const chatHint = $('chatHint') as HTMLElement | null;
+    if (chatHint) {
+      const dup = snap.duplicateInfo ? snap.duplicateInfo.totalGroups : 0;
+      chatHint.textContent = bucketLabel(bucketFilter) + (dup ? ` · ${dup} duplicate groups` : '');
+    }
+    if (snap.bookmarks.length === 0 && bucketFilter !== 'all') {
+      const bucketHintEl = $('bucketHint') as HTMLElement | null;
+      if (bucketHintEl) {
+        bucketHintEl.textContent =
+          bucketFilter === 'account'
+            ? 'Account (synced) — no bookmarks in this bucket'
+            : 'Device (local) — no bookmarks in this bucket';
+      }
+    }
+    if (prev) {
+      const prevLabel = prev === 'all' ? 'All' : prev === 'account' ? 'Account' : 'Device';
+      const nextLabel = filter === 'all' ? 'All' : filter === 'account' ? 'Account' : 'Device';
+      appendChatBanner(
+        `Switched to ${nextLabel} — prior replies were scoped to ${prevLabel}. New answers will use ${nextLabel} only.`,
+      );
+    }
   };
   segBtns.forEach((b: HTMLButtonElement) =>
     b.addEventListener('click', () => setBucket(b.dataset.filter as 'all' | 'account' | 'device')),
@@ -5320,16 +5411,8 @@ function bind(): void {
     ),
   );
   syncAuditBucketUI();
-  // Chat bucket segmented control — scopes chat snapshot to all/account/device.
-  const chatSegBtns = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('#chatSection .seg-btn'),
-  );
-  chatSegBtns.forEach((b) =>
-    b.addEventListener('click', () =>
-      setChatBucket(b.dataset.chatBucket as 'all' | 'account' | 'device'),
-    ),
-  );
-  syncChatBucketUI();
+  // Merged browse+chat: single bucket control drives both tree and chat snapshot.
+  syncUnifiedBucketUI();
   // Tree keyboard navigation.
   const treeEl = $('bookmarkTree') as HTMLElement | null;
   if (treeEl) treeEl.addEventListener('keydown', handleTreeKeydown);
@@ -5482,13 +5565,13 @@ function bind(): void {
     });
   }
   if (jumpBtn) jumpBtn.addEventListener('click', () => scrollChatToBottom(true));
-  // Segmented arrow-key navigation (a11y) for chat buckets — mirrors audit pattern.
-  chatSegBtns.forEach((b, idx) => {
+  // Segmented arrow-key navigation (a11y) for unified bucket — mirrors audit pattern.
+  segBtns.forEach((b: HTMLButtonElement, idx: number) => {
     b.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
       e.preventDefault();
       const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const next = chatSegBtns[(idx + dir + chatSegBtns.length) % chatSegBtns.length];
+      const next = segBtns[(idx + dir + segBtns.length) % segBtns.length];
       if (next) {
         next.focus();
         (next as HTMLElement).click();
@@ -5581,7 +5664,7 @@ refreshCategories();
 refreshPending();
 refreshTree();
 bind();
-syncChatBucketUI();
+syncUnifiedBucketUI();
 renderChatEmpty();
 renderChatSuggestions();
 updateChatInputState();
