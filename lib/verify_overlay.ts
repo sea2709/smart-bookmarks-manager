@@ -1,6 +1,10 @@
 // In-page verify toast: Shadow DOM overlay shown on the captured page so Keep/Undo stays in context.
 // Replaces the side-panel Verify placement card; background injects this on every successful capture.
 
+/* Shadow DOM styles as raw text; passed as an executeScript arg since injected functions are serialized. */
+// Vite's ?raw inlines the file contents as a string at build time; see showVerifyToast for why.
+import verifyToastCss from '../styles/verify_overlay.css?raw';
+
 /* Serializable payload passed to the injected toast via executeScript args. */
 export interface VerifyToastPayload {
   /* Bookmark id to highlight when "View more" opens the side panel. */
@@ -35,7 +39,7 @@ export function removeVerifyToast(): void {
 /* Render or refresh the verify toast; runs in the tab via chrome.scripting, self-contained. */
 // Shows "Already bookmarked" with the existing folder path when wasDuplicate is true; otherwise shows "Saved".
 // Duplicate toast intentionally omits Keep/Undo because no bookmark was created or moved.
-export function renderVerifyToast(payload: VerifyToastPayload): void {
+export function renderVerifyToast(payload: VerifyToastPayload, css: string): void {
   try {
     const HOST_ID = 'sbm-verify-host';
     let host = document.getElementById(HOST_ID);
@@ -61,98 +65,88 @@ export function renderVerifyToast(payload: VerifyToastPayload): void {
     const headerIcon = isDuplicate ? '\u2139\uFE0F' : '\u{1F4CC}';
     const bookmarkId = String(payload.bookmarkId || '');
     const hasBookmark = bookmarkId.length > 0;
-    const viewMoreHtml = hasBookmark
-      ? '<button class="btn btn-secondary" data-testid="view-more">View more \u2192</button>'
-      : '';
-    // Duplicate toast has no Keep/Undo — informational only, listing the existing location (+ View more).
-    const rowHtml = isDuplicate
-      ? viewMoreHtml
-        ? '<div class="row">' + viewMoreHtml + '</div>'
-        : ''
-      : '<div class="row"><button class="btn btn-primary" data-testid="keep">Keep</button>' +
-        '<button class="btn btn-secondary" data-testid="undo">Undo</button>' +
-        viewMoreHtml +
-        '<span class="hint">Esc keeps</span></div>';
-    shadow.innerHTML =
-      '<style>' +
-      ':host{all:initial;display:block;position:fixed;bottom:16px;right:16px;z-index:2147483647;}' +
-      '.card{all:initial;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;max-width:360px;min-width:280px;' +
-      'background:#fff;border:1px solid #e3e6eb;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);' +
-      'padding:12px;color:#1a1d21;font:13px/1.5 system-ui,sans-serif;}' +
-      '.head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}' +
-      '.title{font-weight:700;font-size:13px;display:flex;gap:6px;align-items:flex-start;}' +
-      '.dismiss{all:revert;background:transparent;border:1px solid #dadce0;border-radius:6px;padding:2px 7px;' +
-      'font:12px system-ui,sans-serif;color:#5f6368;cursor:pointer;flex:0 0 auto;}' +
-      '.dismiss:hover{background:#f1f3f4;}' +
-      '.folder{color:#3c4043;}' +
-      '.meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;}' +
-      '.path{color:#5f6368;font-size:11.5px;word-break:break-word;}' +
-      '.bucket-device{background:#f1f3f4;color:#5f6368;}' +
-      '.reason{color:#5f6368;font-size:12px;word-break:break-word;}' +
-      '.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}' +
-      '.badge{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;' +
-      'background:#e8f0fe;color:#1a73e8;border-radius:999px;padding:1px 7px;}' +
-      '.btn{all:revert;font:600 12.5px system-ui,sans-serif;border-radius:8px;padding:6px 12px;cursor:pointer;}' +
-      '.btn-primary{background:#1a73e8;color:#fff;border:1px solid #1a73e8;}' +
-      '.btn-primary:hover{background:#1765cc;}' +
-      '.btn-secondary{background:#fff;color:#1a1d21;border:1px solid #dadce0;}' +
-      '.btn-secondary:hover{background:#f8f9fb;}' +
-      '.btn:disabled{opacity:.6;cursor:default;}' +
-      '.hint{color:#80868b;font-size:11px;}' +
-      '.error{color:#b3261e;font-size:11.5px;min-height:14px;}' +
-      '</style>' +
-      '<div class="card" role="status" aria-live="polite" aria-label="Verify placement">' +
-      '<div class="head">' +
-      '<div class="title"><span aria-hidden="true" data-testid="header-icon"></span><span data-testid="saved"></span></div>' +
-      '<button class="dismiss" data-testid="close" aria-label="Dismiss and keep">✕</button>' +
-      '</div>' +
-      '<div class="folder" data-testid="folder"></div>' +
-      '<div class="meta"><span class="badge" data-testid="bucket-badge" hidden></span><span class="path" data-testid="path"></span></div>' +
-      '<div class="reason"><span class="badge" data-testid="badge" hidden></span> <span data-testid="reason"></span></div>' +
-      rowHtml +
-      '<div class="error" data-testid="error" role="alert"></div>' +
-      '</div>';
-    // Fill header icon + text for Saved vs Already bookmarked.
-    const headerIconEl = shadow.querySelector('[data-testid="header-icon"]') as HTMLElement | null;
-    if (headerIconEl) headerIconEl.textContent = headerIcon;
-    const savedEl = shadow.querySelector('[data-testid="saved"]') as HTMLElement | null;
-    if (savedEl) savedEl.textContent = headerText;
-    const folderEl = shadow.querySelector('[data-testid="folder"]') as HTMLElement | null;
-    if (folderEl)
-      folderEl.textContent = isDuplicate
+    // Shadow styles arrive as an executeScript arg (styles/verify_overlay.css) and ship as a <style> node.
+    const CSS = String(css || '');
+    // Build nodes directly (no innerHTML) so titles/paths never go through HTML parsing.
+    const el = (tag: string, cls: string, text: string): HTMLElement => {
+      const node = document.createElement(tag) as HTMLElement;
+      if (cls) node.className = cls;
+      if (text) node.textContent = text;
+      return node;
+    };
+    // Button helper; typed so disabled/focus handling stays checked without casts later.
+    const btn = (cls: string, text: string): HTMLButtonElement => {
+      const node = document.createElement('button') as HTMLButtonElement;
+      node.className = cls;
+      node.textContent = text;
+      return node;
+    };
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    const card = el('div', 'card', '');
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
+    card.setAttribute('aria-label', 'Verify placement');
+    const head = el('div', 'head', '');
+    const titleWrap = el('div', 'title', '');
+    const headerIconEl = el('span', '', headerIcon);
+    headerIconEl.setAttribute('aria-hidden', 'true');
+    const savedEl = el('span', '', headerText);
+    titleWrap.append(headerIconEl, savedEl);
+    const closeBtn = btn('dismiss', '\u2715');
+    closeBtn.setAttribute('aria-label', 'Dismiss and keep');
+    head.append(titleWrap, closeBtn);
+    const folderEl = el(
+      'div',
+      'folder',
+      isDuplicate
         ? '\u201C' + title + '\u201D is already in ' + (payload.existingParentName || path)
-        : '\u201C' + title + '\u201D \u2192 ' + folder;
-    const bucketEl = shadow.querySelector('[data-testid="bucket-badge"]') as HTMLElement | null;
-    if (bucketEl) {
-      if (bucket) {
-        bucketEl.textContent = bucket;
-        bucketEl.hidden = false;
-        if (bucket === 'device') bucketEl.classList.add('bucket-device');
-      } else {
-        bucketEl.hidden = true;
-      }
+        : '\u201C' + title + '\u201D \u2192 ' + folder,
+    );
+    const meta = el('div', 'meta', '');
+    const bucketEl = el('span', 'badge', '');
+    bucketEl.hidden = !bucket;
+    if (bucket) {
+      bucketEl.textContent = bucket;
+      if (bucket === 'device') bucketEl.classList.add('bucket-device');
     }
-    const pathEl = shadow.querySelector('[data-testid="path"]') as HTMLElement | null;
-    if (pathEl) pathEl.textContent = path ? '\u{1F4C2} ' + path : '';
-    const reasonEl = shadow.querySelector('[data-testid="reason"]') as HTMLElement | null;
-    if (reasonEl) reasonEl.textContent = reason;
-    const badgeEl = shadow.querySelector('[data-testid="badge"]') as HTMLElement | null;
-    if (badgeEl) {
-      if (source) {
-        badgeEl.textContent = source;
-        badgeEl.hidden = false;
-      } else {
-        badgeEl.hidden = true;
+    const pathEl = el('span', 'path', path ? '\u{1F4C2} ' + path : '');
+    meta.append(bucketEl, pathEl);
+    const reasonWrap = el('div', 'reason', '');
+    const badgeEl = el('span', 'badge', '');
+    badgeEl.hidden = !source;
+    if (source) badgeEl.textContent = source;
+    const reasonEl = el('span', '', reason);
+    reasonWrap.append(badgeEl, document.createTextNode(' '), reasonEl);
+    card.append(head, folderEl, meta, reasonWrap);
+    // Duplicate toast has no Keep/Undo — informational only (+ View more when bound).
+    let keepBtn: HTMLButtonElement | null = null;
+    let undoBtn: HTMLButtonElement | null = null;
+    let viewMoreBtn: HTMLButtonElement | null = null;
+    if (isDuplicate) {
+      if (hasBookmark) {
+        viewMoreBtn = btn('btn btn-secondary', 'View more \u2192');
+        const dupRow = el('div', 'row', '');
+        dupRow.append(viewMoreBtn);
+        card.append(dupRow);
       }
+    } else {
+      keepBtn = btn('btn btn-primary', 'Keep');
+      undoBtn = btn('btn btn-secondary', 'Undo');
+      if (hasBookmark) viewMoreBtn = btn('btn btn-secondary', 'View more \u2192');
+      const hint = el('span', 'hint', 'Esc keeps');
+      const row = el('div', 'row', '');
+      row.append(keepBtn, undoBtn);
+      if (viewMoreBtn) row.append(viewMoreBtn);
+      row.append(hint);
+      card.append(row);
     }
-    const keepBtn = shadow.querySelector('[data-testid="keep"]') as HTMLButtonElement | null;
-    const undoBtn = shadow.querySelector('[data-testid="undo"]') as HTMLButtonElement | null;
-    const viewMoreBtn = shadow.querySelector(
-      '[data-testid="view-more"]',
-    ) as HTMLButtonElement | null;
-    const closeBtn = shadow.querySelector('[data-testid="close"]') as HTMLButtonElement | null;
-    const errorEl = shadow.querySelector('[data-testid="error"]') as HTMLElement | null;
-    if (errorEl) errorEl.textContent = '';
+    const errorEl = el('div', 'error', '');
+    errorEl.setAttribute('role', 'alert');
+    card.append(errorEl);
+    // Replace prior toast contents; shadow holds only this toast.
+    shadow.replaceChildren(style, card);
+    // Elements above already carry payload text via textContent; nothing left to fill in.
     // "View more" opens the side panel on this bookmark without Keep/Undo; toast stays for verification.
     const openPanel = (): void => {
       if (!hasBookmark) return;
@@ -342,15 +336,20 @@ export function showVerifyToast(tabId: number, pending: PendingVerification): Pr
     existingParentPath: pending.existingParentPath,
   };
   // chrome.scripting runs the toast function in the tab; fails quietly on restricted pages.
+  // The function is serialized, so the CSS string must travel as an arg, not a closure.
   return chrome.scripting
-    .executeScript({ target: { tabId: tabId }, func: renderVerifyToast, args: [payload] })
+    .executeScript({
+      target: { tabId: tabId },
+      func: renderVerifyToast,
+      args: [payload, verifyToastCss],
+    })
     .then(() => undefined)
     .catch(() => undefined);
 }
 
 /* Render a capture-failure toast; runs in the tab via chrome.scripting, self-contained. */
 /* chrome.scripting.executeScript runs this in the tab; must stay self-contained (no closures/imports). */
-export function renderCaptureErrorToast(message: string): void {
+export function renderCaptureErrorToast(message: string, css: string): void {
   try {
     const HOST_ID = 'sbm-verify-host';
     let host = document.getElementById(HOST_ID);
@@ -361,25 +360,27 @@ export function renderCaptureErrorToast(message: string): void {
     }
     let shadow = host.shadowRoot;
     if (!shadow) shadow = host.attachShadow({ mode: 'open' });
-    shadow.innerHTML =
-      '<style>' +
-      ':host{all:initial;display:block;position:fixed;bottom:16px;right:16px;z-index:2147483647;}' +
-      '.card{all:initial;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;max-width:360px;min-width:280px;' +
-      'background:#fff;border:1px solid #b3261e;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);' +
-      'padding:12px;color:#1a1d21;font:13px/1.5 system-ui,sans-serif;}' +
-      '.title{font-weight:700;font-size:13px;}' +
-      '.msg{color:#b3261e;font-size:12px;word-break:break-word;}' +
-      '.dismiss{all:revert;align-self:flex-start;background:transparent;border:1px solid #dadce0;border-radius:6px;padding:2px 7px;' +
-      'font:12px system-ui,sans-serif;color:#5f6368;cursor:pointer;}' +
-      '</style>' +
-      '<div class="card" role="alert">' +
-      '<div class="title">⚠ Capture failed</div>' +
-      '<div class="msg" data-testid="capture-error"></div>' +
-      '<button class="dismiss" data-testid="close">Dismiss</button>' +
-      '</div>';
-    const msgEl = shadow.querySelector('[data-testid="capture-error"]') as HTMLElement | null;
-    if (msgEl) msgEl.textContent = String(message || 'capture failed');
-    const closeBtn = shadow.querySelector('[data-testid="close"]') as HTMLButtonElement | null;
+    // Shadow styles arrive as an executeScript arg (styles/verify_overlay.css) and ship as a <style> node.
+    const CSS = String(css || '');
+    // Node helper; same no-innerHTML rule so failure text never goes through HTML parsing.
+    const el = (tag: string, cls: string, text: string): HTMLElement => {
+      const node = document.createElement(tag) as HTMLElement;
+      if (cls) node.className = cls;
+      if (text) node.textContent = text;
+      return node;
+    };
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    const card = el('div', 'card card-error', '');
+    card.setAttribute('role', 'alert');
+    const titleEl = el('div', 'title', '\u26A0 Capture failed');
+    const msgEl = el('div', 'msg', String(message || 'capture failed'));
+    const closeBtn = document.createElement('button') as HTMLButtonElement;
+    closeBtn.className = 'dismiss';
+    closeBtn.textContent = 'Dismiss';
+    card.append(titleEl, msgEl, closeBtn);
+    // Replace prior toast contents; shadow holds only this toast.
+    shadow.replaceChildren(style, card);
     const dismiss = (): void => {
       try {
         const h = document.getElementById(HOST_ID);
@@ -399,8 +400,13 @@ export function renderCaptureErrorToast(message: string): void {
 export function showCaptureErrorToast(tabId: number, message: string): Promise<void> {
   if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();
   // chrome.scripting runs the error toast in the tab; fails quietly on restricted pages.
+  // The function is serialized, so the CSS string must travel as an arg, not a closure.
   return chrome.scripting
-    .executeScript({ target: { tabId: tabId }, func: renderCaptureErrorToast, args: [message] })
+    .executeScript({
+      target: { tabId: tabId },
+      func: renderCaptureErrorToast,
+      args: [message, verifyToastCss],
+    })
     .then(() => undefined)
     .catch(() => undefined);
 }
