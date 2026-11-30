@@ -25,6 +25,12 @@ export interface VerifyToastPayload {
   existingParentPath?: string;
 }
 
+/* Serializable payload for the in-progress toast shown while capture runs. */
+export interface CapturingToastPayload {
+  title?: string;
+  url?: string;
+}
+
 /* Remove the toast host if present; runs in the tab via chrome.scripting. */
 /* chrome.scripting.executeScript runs this in the tab; must stay self-contained (no closures/imports). */
 export function removeVerifyToast(): void {
@@ -34,11 +40,14 @@ export function removeVerifyToast(): void {
       const w = window as unknown as {
         __sbmVerifyTimer?: number | null;
         __sbmErrorTimer?: number | null;
+        __sbmCapturingTimer?: number | null;
       };
       if (w.__sbmVerifyTimer != null) window.clearTimeout(w.__sbmVerifyTimer);
       if (w.__sbmErrorTimer != null) window.clearTimeout(w.__sbmErrorTimer);
+      if (w.__sbmCapturingTimer != null) window.clearTimeout(w.__sbmCapturingTimer);
       w.__sbmVerifyTimer = null;
       w.__sbmErrorTimer = null;
+      w.__sbmCapturingTimer = null;
     } catch {
       /* ignore */
     }
@@ -376,6 +385,86 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
   } catch {
     /* toast failure must never break capture */
   }
+}
+
+/* Render the in-progress toast while capture runs; runs in the tab via chrome.scripting, self-contained. */
+// Shows a spinner and the page title so the shortcut gives immediate feedback before classify finishes.
+// Shares the toast host so the verify/error toast replaces it in place.
+export function renderCapturingToast(payload: CapturingToastPayload, css: string): void {
+  try {
+    const HOST_ID = 'sbm-verify-host';
+    let host = document.getElementById(HOST_ID);
+    if (!host) {
+      host = document.createElement('div');
+      host.id = HOST_ID;
+      (document.body || document.documentElement).appendChild(host);
+    }
+    let shadow = host.shadowRoot;
+    if (!shadow) shadow = host.attachShadow({ mode: 'open' });
+    // Shadow styles arrive as an executeScript arg (styles/verify_overlay.css) and ship as a <style> node.
+    const CSS = String(css || '');
+    // Node helper; keeps payload text via textContent so it is never parsed as HTML.
+    const el = (tag: string, cls: string, text: string): HTMLElement => {
+      const node = document.createElement(tag) as HTMLElement;
+      if (cls) node.className = cls;
+      if (text) node.textContent = text;
+      return node;
+    };
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    const card = el('div', 'card card-capturing', '');
+    card.setAttribute('role', 'status');
+    card.setAttribute('aria-live', 'polite');
+    card.setAttribute('aria-label', 'Capturing bookmark');
+    const head = el('div', 'head', '');
+    const titleWrap = el('div', 'title', '');
+    const spinner = el('span', 'spinner', '');
+    spinner.setAttribute('aria-hidden', 'true');
+    const label = el('span', '', 'Capturing bookmark\u2026');
+    titleWrap.append(spinner, label);
+    head.append(titleWrap);
+    card.append(head);
+    const title = String((payload && payload.title) || '').trim();
+    const url = String((payload && payload.url) || '').trim();
+    if (title) card.append(el('div', 'folder', '\u201C' + title + '\u201D'));
+    if (url) card.append(el('div', 'capturing-url', url));
+    // Replace prior toast contents; shadow holds only this toast.
+    shadow.replaceChildren(style, card);
+    // Failsafe: never leave a stale spinner if the verify/error toast never arrives (e.g. worker died).
+    // Only removes the host while it still shows the capturing variant.
+    try {
+      const w = window as unknown as { __sbmCapturingTimer?: number | null };
+      if (w.__sbmCapturingTimer != null) window.clearTimeout(w.__sbmCapturingTimer);
+      w.__sbmCapturingTimer = window.setTimeout(() => {
+        try {
+          const h = document.getElementById(HOST_ID);
+          if (h && h.shadowRoot && h.shadowRoot.querySelector('.card-capturing')) h.remove();
+        } catch {
+          /* ignore */
+        }
+      }, 30000);
+    } catch {
+      /* ignore */
+    }
+  } catch {
+    /* toast failure must never break capture */
+  }
+}
+
+/* Inject the capturing toast into the tab; no-op on restricted pages. */
+// Fire-and-forget from the capture flow; the verify/error toast replaces it when done.
+export function showCapturingToast(tabId: number, payload: CapturingToastPayload): Promise<void> {
+  if (typeof tabId !== 'number' || tabId < 0) return Promise.resolve();
+  // chrome.scripting runs the capturing toast in the tab; fails quietly on restricted pages.
+  // The function is serialized, so the CSS string must travel as an arg, not a closure.
+  return chrome.scripting
+    .executeScript({
+      target: { tabId: tabId },
+      func: renderCapturingToast,
+      args: [payload, verifyToastCss],
+    })
+    .then(() => undefined)
+    .catch(() => undefined);
 }
 
 /* Inject the verify toast into the captured tab; no-op on restricted pages. */

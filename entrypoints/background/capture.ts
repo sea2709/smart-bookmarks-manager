@@ -9,7 +9,7 @@ import {
   getOrCreateFolder,
   moveOrCreateBookmark,
 } from './bookmarks';
-import { showVerifyToast } from '../../lib/verify_overlay';
+import { showCapturingToast, showVerifyToast } from '../../lib/verify_overlay';
 import { classify, getActiveTab, getExcerpt } from './classify';
 import { ensureDefaults, notifyPanel, storageGet, storageSet } from './storage';
 
@@ -73,6 +73,9 @@ export function captureActiveTab(): Promise<PendingVerification> {
         );
       const url: string = tab.url;
       const title: string = tab.title || url;
+      // Immediate in-page feedback for Ctrl/Cmd+Shift+S; verify/error toast replaces it when done.
+      // chrome.scripting is fire-and-forget here so the toast shows before classify (slow) starts.
+      if (typeof tab.id === 'number') void showCapturingToast(tab.id, { title: title, url: url });
       return storageGet([K.apiKey, K.classifierPrompt, K.fallbackFolder]).then(
         (settings: StoredSettings) => {
           // Classify within the target bucket; default account unless the prompt asks for device.
