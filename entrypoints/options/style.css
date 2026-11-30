@@ -53,6 +53,38 @@ textarea {
   border-radius: 6px;
   font: inherit;
 }
+/* Invalid required field: red border to flag the validation error. */
+input[aria-invalid='true'],
+input.field-error-input,
+textarea[aria-invalid='true'] {
+  border-color: #d93025;
+  border-width: 1.5px;
+}
+input[aria-invalid='true']:focus,
+textarea[aria-invalid='true']:focus {
+  outline: 2px solid rgba(217, 48, 37, 0.3);
+  border-color: #d93025;
+}
+/* Hint under the API key: how to create a key, always visible. */
+.field-hint {
+  margin: 4px 0 0;
+}
+.field-hint-title {
+  margin: 0;
+}
+.field-hint-steps {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+/* Inline error text under the field; hidden until validation fails. */
+.field-error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #d93025;
+}
+.field-error[hidden] {
+  display: none;
+}
 textarea {
   resize: vertical;
 }

@@ -19,8 +19,27 @@
       </h1>
       <section class="card">
         <h2>Settings</h2>
-        <label for="apiKey">Muse Ember API key (required)*</label>
-        <input id="apiKey" type="password" autocomplete="off" placeholder="LLM..." required />
+        <label for="apiKey">Muse API key (required)*</label>
+        <input
+          id="apiKey"
+          type="password"
+          autocomplete="off"
+          placeholder="LLM..."
+          required
+          aria-invalid="false"
+          aria-describedby="apiKeyHint apiKeyError"
+        />
+        <!-- Hint: where to get a Muse API key; static help text, no Chrome API needed. -->
+        <div id="apiKeyHint" class="muted small field-hint">
+          <p class="field-hint-title">How to create a key:</p>
+          <ol class="field-hint-steps">
+            <li>Open the Meta AI developer portal and sign in.</li>
+            <li>Create a project, then choose “Create API key”.</li>
+            <li>Copy the generated key and paste it above.</li>
+            <li>The key stays on this device only (local storage, never synced).</li>
+          </ol>
+        </div>
+        <p id="apiKeyError" class="field-error" role="alert" hidden></p>
         <label for="classifierPrompt"
           >Classifier hint (add a preference line above the inputs)</label
         >
