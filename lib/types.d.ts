@@ -153,6 +153,10 @@ interface PendingVerification {
   reason: string;
   source: string;
   timestamp: number;
+  /* Sync bucket the bookmark landed in; toast shows it next to the folder. */
+  bucket?: 'account' | 'device';
+  /* Full folder path (e.g. Bookmarks bar / Learning); toast shows the hierarchy. */
+  targetParentPath?: string;
 }
 
 /* chrome.storage.local shape; all fields optional so empty storage is valid. */

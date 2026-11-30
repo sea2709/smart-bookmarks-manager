@@ -1,4 +1,4 @@
-<!-- Side-panel page: browse + bookmark chat merged (1), analyze (2), verify placement (3). -->
+<!-- Side-panel page: browse + bookmark chat merged (1), analyze (2). -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -222,7 +222,7 @@
             <button id="openSettingsBtn" type="button">⚙️ Settings</button>
             <span
               class="muted hint-inline"
-              title="Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then asks for verification below."
+              title="Shortcut: Ctrl/Cmd+Shift+S captures the active tab, dedupes by URL, auto-sorts, then shows Keep / Undo on the page."
               >Ctrl/Cmd+Shift+S</span
             >
           </div>
@@ -304,36 +304,7 @@
         </div>
       </details>
 
-      <!-- Section 3: Verify placement — after capture auto-move; organizing lives in Bookmark chat. -->
-      <details class="section" id="verifySection" close>
-        <summary class="section-header">
-          <span class="section-title">✅ Verify placement</span>
-          <span class="section-hint" id="verifyHint"></span>
-          <span class="section-caret" aria-hidden="true">▾</span>
-        </summary>
-        <div class="section-body organize-body">
-          <p class="hint" id="verifyEmpty">
-            No recent capture to verify. To organize, use
-            <strong>Bookmark chat</strong> — ask it to create, move, or rename folders and
-            bookmarks.
-          </p>
-          <!-- Verify card: shown after auto-move so user can Keep / Undo / Move elsewhere. -->
-          <section class="card" id="verifyCard" hidden>
-            <h2>Verify placement</h2>
-            <p id="verifyText" class="muted"></p>
-            <p id="verifyReason" class="muted"></p>
-            <div class="row">
-              <button id="keepBtn" type="button">Keep</button>
-              <button id="undoBtn" type="button">Undo</button>
-            </div>
-            <div class="row">
-              <select id="moveSelect" aria-label="Move elsewhere"></select>
-              <button id="moveBtn" type="button">Move elsewhere</button>
-            </div>
-            <p id="verifyError" class="error" role="alert"></p>
-          </section>
-        </div>
-      </details>
+      <!-- Verify happens in the in-page toast after capture, not a side-panel section. -->
     </main>
 
     <!-- New folder dialog — inline creation instead of window.prompt -->

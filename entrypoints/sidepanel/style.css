@@ -51,7 +51,7 @@ body {
   flex: 0 0 auto;
 }
 
-/* --- Three collapsible sections (Browse + Chat merged, Analyze, Verify) --- */
+/* --- Sections (Browse + Chat merged, Analyze) --- */
 .section {
   background: #fff;
   border: 1px solid #e3e6eb;
@@ -67,8 +67,7 @@ body {
   flex-direction: column;
   overflow: hidden;
 }
-#auditSection,
-#verifySection {
+#auditSection {
   flex: 0 0 auto;
   height: auto;
 }
@@ -284,10 +283,6 @@ details[open] > .section-header .section-caret {
 .chat-sub-title {
   font-weight: 650;
   font-size: 13px;
-}
-.organize-body {
-  display: grid;
-  gap: 12px;
 }
 .dup-badge {
   font-size: 11px;
@@ -796,9 +791,6 @@ details[open] > .section-header .section-caret {
   border: 1px solid #e3e6eb;
   border-radius: 10px;
   padding: 12px;
-}
-.organize-body .card {
-  border: 1px solid #eef1f4;
 }
 .card h2 {
   margin: 0 0 8px;

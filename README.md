@@ -1,6 +1,6 @@
 # Smart Bookmarks Manager
 
-Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks to organize them, verify placement, and audit — all from the side panel, with rule-based fallback when offline.
+Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat with your bookmarks to organize them, verify placement in the page, and audit from the side panel, with rule-based fallback when offline.
 
 ## Load unpacked
 
@@ -11,7 +11,7 @@ Prompt-driven bookmark management with Muse Ember. Capture the active tab, chat 
 
 ## Use
 
-The side panel has four sections, plus a global shortcut:
+The side panel has two sections, plus a global shortcut and an in-page verify toast:
 
 ### 1. 📂 Browse bookmarks
 
@@ -51,15 +51,16 @@ Deterministic scan of the live bookmark tree (no model needed).
 - **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) with per-op error handling and undo.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 
-### 4. ✅ Verify placement
+### Verify placement (in-page toast)
 
-- **Verify placement:** after a capture auto-move, shows `Moved to {folder} — Keep / Undo / Move elsewhere` (with reason, confidence, and source).
+- After a capture auto-move, an in-page toast on the captured page shows `Saved “Title” → {folder}` with reason/source and **Keep / Undo** (`Esc` or dismiss = Keep). The toast stays until you Keep/Undo or navigate away. Verification stays in context instead of a side-panel card.
 - Organizing lives in **Bookmark chat** — ask it to create, move, or rename folders and bookmarks; review the preview before applying.
+- Restricted pages (`chrome://`, Web Store) cannot host the toast; the bookmark still stays put.
 
 ### Capture (shortcut)
 
 - Global shortcut `Ctrl+Shift+S` on Windows/Linux or `Command+Shift+S` on macOS (also the Capture active tab button).
-- Captures the active tab only, keeps the tab open, **dedupes by URL** (if the URL exists, re-classifies/updates instead of creating a second entry), then auto-moves and opens Verify.
+- Captures the active tab only, keeps the tab open, **dedupes by URL** (if the URL exists, re-classifies/updates instead of creating a second entry), then auto-moves and shows the in-page Keep / Undo toast.
 - **Rich context:** title + URL + on-demand content excerpt (up to 3000 chars via `chrome.scripting.executeScript` with `lib/excerpt.ts`). Restricted pages (`chrome://`, `chrome-extension://`, `about:`) classify from title/URL only.
 - **Classification:** Muse Ember picks an existing folder or proposes a new category name; when no folder fits it creates one. If Muse is unreachable or unconfigured, deterministic rule-based fallback (token overlap + domain heuristics) picks the best folder or `Inbox`.
 
@@ -74,7 +75,7 @@ Deterministic scan of the live bookmark tree (no model needed).
 From `wxt.config.ts` (MV3):
 
 - `bookmarks`, `storage`, `sidePanel`, `commands`, `activeTab`, `scripting`
-- `host_permissions: https://*/*` — for the Responses API endpoint; excerpt uses `activeTab`+`scripting` only at capture time (no permanent host access).
+- `host_permissions: https://*/*` — for the Responses API endpoint; excerpt and verify toast use `activeTab`+`scripting` only at capture time (no permanent host access).
 - No `tts`, `history`, or `contextMenus` — least privilege for bookmark + local storage + side panel.
 
 ## Data model & sync
@@ -130,7 +131,8 @@ Run `npm run typecheck && npm run lint && npm run format:check` before submittin
 - `lib/fallback.ts` — rule-based fallbacks for classify and chat when offline.
 - `lib/excerpt.ts` — on-demand excerpt extractor run via `chrome.scripting` at capture time.
 - `lib/panel.ts` — shared DOM + `chrome.runtime.sendMessage` helpers for side panel and options.
-- `entrypoints/sidepanel/` — side-panel UI (`index.html`, `main.ts`, `style.css`): Browse hierarchy, Bookmark chat, Analyze & Cleanup, Verify placement, create-folder/delete dialogs, move picker, undo toast.
+- `entrypoints/sidepanel/` — side-panel UI (`index.html`, `main.ts`, `style.css`): Browse hierarchy, Bookmark chat, Analyze & Cleanup, create-folder/delete dialogs, move picker, undo toast.
+- `lib/verify_overlay.ts` — in-page verify toast (Shadow DOM, Keep/Undo) injected after capture via `chrome.scripting`.
 - `entrypoints/options/` — extension Options page (`index.html`, `main.ts`, `style.css`): API key + classifier prompt.
 - `tools/` — demo seeders (`seed-console.js`, `seed-random-bookmarks.ts`).
 - `PROJECT.md` — accepted scope and done-means (Draft).

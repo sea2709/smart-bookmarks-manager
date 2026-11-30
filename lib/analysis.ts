@@ -118,6 +118,12 @@ export function buildBucketOf(tree: ChromeBookmarkNode[]): Map<string, 'account'
   return out;
 }
 
+// Pick the capture target bucket from the classifier prompt; default account unless device is asked for.
+export function resolveTargetBucket(prompt: string): 'account' | 'device' {
+  if (prompt && /\bdevice\b/i.test(prompt)) return 'device';
+  return 'account';
+}
+
 // Flatten the tree into folder infos and bookmark summaries with paths.
 // Keeps all Chrome fields on bookmarks for date-based staleness checks.
 // Bucket tags come from bucketOf so duplicate grouping can stay per-bucket.

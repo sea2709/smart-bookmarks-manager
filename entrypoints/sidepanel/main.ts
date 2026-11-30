@@ -1,4 +1,4 @@
-/* Side-panel controller: browse+chat merged (1) + analyze (2) + verify (3). */
+/* Side-panel controller: browse+chat merged (1) + analyze (2). */
 import './style.css';
 import { STORAGE_KEYS as K } from '../../lib/defaults';
 import {
@@ -19,9 +19,6 @@ import {
 } from '../../lib/protected';
 import { $, send } from '../../lib/panel';
 
-// Last pending-verify ticket shown; kept for UI consistency.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-let cachedPending: PendingVerification | null = null;
 // --- Hierarchy browser state ---
 // Full bookmark tree as returned by background GET_BOOKMARK_TREE.
 let lastTree: ChromeBookmarkNode[] = [];
@@ -678,7 +675,6 @@ function confirmCreateFolder(): void {
       closeCreateFolderDialog();
       expandedFolders.add(pendingCreateParentId || '');
       refreshTree();
-      refreshCategories();
     })
     .catch((e: Error) => {
       if (err) err.textContent = e.message;
@@ -739,13 +735,11 @@ function confirmDelete(): void {
     .then(() => {
       if (isFolder) expandedFolders.delete(node.id);
       refreshTree();
-      refreshCategories();
       if (hasAuditedOnce) setTimeout(() => handleRunAudit(), 300);
       showToast('Deleted "' + label + '".', () => {
         restoreNode(snapshot, parentId)
           .then(() => {
             refreshTree();
-            refreshCategories();
             if (hasAuditedOnce) setTimeout(() => handleRunAudit(), 300);
           })
           .catch((e: Error) => {
@@ -824,7 +818,6 @@ function confirmRename(): void {
       .then(() => {
         closeRenameDialog();
         refreshTree();
-        refreshCategories();
       })
       .catch((e: Error) => {
         if (err) err.textContent = e.message;
@@ -849,7 +842,6 @@ function confirmRename(): void {
     .then(() => {
       closeRenameDialog();
       refreshTree();
-      refreshCategories();
     })
     .catch((e: Error) => {
       if (err) err.textContent = e.message;
@@ -1027,7 +1019,6 @@ function renderMovePickerList(bookmarkId: string, currentParentId: string, query
         .then(() => {
           expandedFolders.add(opt.id);
           refreshTree();
-          refreshCategories();
         })
         .catch((err: Error) => {
           $('treeError').textContent = err.message;
@@ -1495,7 +1486,6 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
           // Ensure target stays expanded so the moved item is visible.
           expandedFolders.add(node.id);
           refreshTree();
-          refreshCategories();
         })
         .catch((err: Error) => {
           $('treeError').textContent = err.message;
@@ -2384,7 +2374,7 @@ function submitChatMessage(text: string): void {
     });
 }
 
-// Apply the previewed chat plan, then refresh Browse and Verify panels.
+// Apply the previewed chat plan, then refresh Browse.
 function applyPendingChatPlan(): void {
   if (!pendingChatPlan) return;
   const plan = pendingChatPlan;
@@ -2407,8 +2397,6 @@ function applyPendingChatPlan(): void {
     chatHistory.push({ role: 'assistant', content: `Applied ${applied} change(s).` });
     hideChatPending();
     refreshTree();
-    refreshCategories();
-    refreshPending();
   };
   send({ type: 'APPLY_CHAT_PLAN', plan: plan })
     .then((r: PanelResponse) => {
@@ -2766,7 +2754,6 @@ function applyFindingDirect(
         (errs.length ? ' Errors: ' + errs.join('; ') : ''),
       () => {
         refreshTree();
-        refreshCategories();
         handleRunAudit();
       },
     );
@@ -2785,7 +2772,6 @@ function applyFindingDirect(
       });
     }
     refreshTree();
-    refreshCategories();
     setTimeout(() => handleRunAudit(), 300);
   };
   send({ type: 'APPLY_CHAT_PLAN', plan })
@@ -5163,54 +5149,12 @@ function handleRunAudit(): void {
     });
 }
 
-/* ---------- Capture/verify helpers (organizing lives in Bookmark chat) ---------- */
+/* ---------- Capture helpers (verification now lives in the in-page toast) ---------- */
 
 // Open the Options page; keeps settings out of the narrow side panel.
 function openOptionsPage(): void {
   // chrome.runtime.openOptionsPage opens options.html declared in the manifest.
   chrome.runtime.openOptionsPage().catch(() => {});
-}
-
-// Render the Verify "Move elsewhere" dropdown from the latest categories.
-function renderCategories(cats: Category[]): void {
-  const sel = $('moveSelect') as HTMLSelectElement;
-  sel.innerHTML = '';
-  (cats || []).forEach((c: Category) => {
-    const o = document.createElement('option');
-    o.value = c.id;
-    o.textContent = c.title;
-    sel.appendChild(o);
-  });
-}
-
-// Re-fetch categories from the background after capture/chat/verify changes.
-function refreshCategories(): void {
-  send({ type: 'GET_CATEGORIES' }).then((r: PanelResponse) => {
-    if (r && r.ok) renderCategories(r.categories || []);
-  });
-}
-
-// Show or hide the Verify card for the latest auto-moved bookmark.
-function renderPending(p: PendingVerification | null): void {
-  cachedPending = p || null;
-  const card = $('verifyCard');
-  const empty = $('verifyEmpty');
-  if (!p) {
-    card.hidden = true;
-    if (empty) empty.hidden = false;
-    return;
-  }
-  card.hidden = false;
-  if (empty) empty.hidden = true;
-  $('verifyText').textContent = 'Moved "' + p.title + '" to ' + p.targetParentName + '.';
-  $('verifyReason').textContent = (p.source ? '[' + p.source + '] ' : '') + (p.reason || '');
-}
-
-// Check for a pending verification from storage; called on open and after updates.
-function refreshPending(): void {
-  send({ type: 'GET_PENDING' }).then((r: PanelResponse) => {
-    renderPending(r && r.ok ? r.pending || null : null);
-  });
 }
 
 // Show the top warning when no Muse Ember API key is stored; hides once a key is saved.
@@ -5370,7 +5314,7 @@ function handleOverlayGlobalKeydown(e: KeyboardEvent): void {
   }
 }
 
-// Wire all buttons to background calls; organizing lives in Bookmark chat, verify lives here.
+// Wire all buttons to background calls; verification lives in the in-page toast.
 function bind(): void {
   ($('openSettingsBtn') as HTMLButtonElement).addEventListener('click', openOptionsPage);
   // API-key warning button opens the Options page to save a key.
@@ -5386,44 +5330,35 @@ function bind(): void {
     chatOverlayEl.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Escape') toggleChatOverlay(false);
     });
-  ($('keepBtn') as HTMLButtonElement).addEventListener('click', () => {
-    $('verifyError').textContent = '';
-    send({ type: 'KEEP_PENDING' }).then((r: PanelResponse) => {
-      if (r.ok) renderPending(null);
-      else $('verifyError').textContent = r.error || '';
-    });
-  });
-  ($('undoBtn') as HTMLButtonElement).addEventListener('click', () => {
-    $('verifyError').textContent = '';
-    send({ type: 'UNDO_PENDING' }).then((r: PanelResponse) => {
-      if (r.ok) renderPending(null);
-      else $('verifyError').textContent = r.error || '';
-    });
-  });
-  ($('moveBtn') as HTMLButtonElement).addEventListener('click', () => {
-    $('verifyError').textContent = '';
-    const to = ($('moveSelect') as HTMLSelectElement).value;
-    if (!to) {
-      $('verifyError').textContent = 'Pick a folder.';
-      return;
-    }
-    send({ type: 'MOVE_PENDING', toFolderId: to }).then((r: PanelResponse) => {
-      if (r.ok) {
-        renderPending(null);
-        refreshCategories();
-        refreshTree();
-      } else $('verifyError').textContent = r.error || '';
-    });
-  });
+  // Capture the active tab via the background; shows progress and surfaces failures.
   ($('captureBtn') as HTMLButtonElement).addEventListener('click', () => {
+    const btn = $('captureBtn') as HTMLButtonElement;
     $('captureError').textContent = '';
-    send({ type: 'CAPTURE' }).then((r: PanelResponse) => {
-      if (r.ok) {
-        renderPending(r.pending || null);
-        refreshCategories();
-        refreshTree();
-      } else $('captureError').textContent = r.error || 'capture failed';
-    });
+    btn.disabled = true;
+    btn.textContent = '📸 Capturing…';
+    send({ type: 'CAPTURE' })
+      .then((r: PanelResponse) => {
+        if (r.ok) {
+          // Expand the target folder so the new bookmark is visible in the tree.
+          if (r.pending && r.pending.targetParentId) {
+            expandedFolders.add(r.pending.targetParentId);
+            let pid = findParentId(lastTree, r.pending.targetParentId);
+            while (pid && pid !== '0') {
+              expandedFolders.add(pid);
+              pid = findParentId(lastTree, pid);
+            }
+          }
+          refreshTree();
+        } else $('captureError').textContent = r.error || 'capture failed';
+      })
+      // send() rejects when the background is unreachable; surface it instead of silence.
+      .catch((e: Error) => {
+        $('captureError').textContent = e.message || 'capture failed';
+      })
+      .finally(() => {
+        btn.disabled = false;
+        btn.textContent = '📸 Capture active tab';
+      });
   });
   // --- Hierarchy browser bindings ---
   const refreshBtn = $('refreshTreeBtn') as HTMLButtonElement | null;
@@ -5789,29 +5724,23 @@ function bind(): void {
     },
     false,
   );
-  // chrome.runtime.onMessage hears background notifyPanel pings (e.g. shortcut capture).
+  // chrome.runtime.onMessage hears background tree-change pings.
   chrome.runtime.onMessage.addListener((msg: BackgroundNotification) => {
-    if (msg && msg.type === 'PENDING_UPDATED') {
-      refreshPending();
-      refreshCategories();
-    }
     if (msg && (msg.type === 'TREE_CHANGED' || msg.type === 'BOOKMARKS_CHANGED')) {
       // Any bookmark-tree mutation (manual or external) re-loads the hierarchy.
       refreshTree();
     }
+    // PENDING_UPDATED is ignored here; verification lives in the in-page toast.
   });
-  // chrome.storage.onChanged catches out-of-band pending clears (e.g. another panel).
+  // chrome.storage.onChanged watches the API key for the warning banner.
   chrome.storage.onChanged.addListener(
     (changes: { [key: string]: chrome.storage.StorageChange }, area: string) => {
-      if (area === 'local' && changes[K.pending]) refreshPending();
       if (area === 'local' && changes[K.apiKey]) refreshApiKeyWarning();
     },
   );
 }
 
-// Initial load: fill categories/verify + hierarchy + empty chat, then enable the buttons.
-refreshCategories();
-refreshPending();
+// Initial load: fill hierarchy + empty chat, then enable the buttons.
 refreshApiKeyWarning();
 refreshTree();
 bind();

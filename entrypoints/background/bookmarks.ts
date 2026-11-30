@@ -1,5 +1,5 @@
 // Background bookmark helpers: chrome.bookmarks wrappers for folders, tree, and CRUD.
-import { buildBucketOf, buildDuplicateInfo } from '../../lib/analysis';
+import { buildBucketOf, buildDuplicateInfo, splitTreeByBucket } from '../../lib/analysis';
 import { assertFolderNameAllowed, isProtectedFolderNode } from '../../lib/protected';
 
 export function listCategories(): Promise<Category[]> {
@@ -35,6 +35,72 @@ export function listCategories(): Promise<Category[]> {
   });
 }
 
+// Categories plus bar id for one bucket; capture classifies within this bucket only.
+export function getBucketContext(
+  bucket: 'account' | 'device',
+): Promise<{ categories: Category[]; barId: string | null }> {
+  return new Promise<{ categories: Category[]; barId: string | null }>((resolve, reject) => {
+    // chrome.bookmarks.getTree returns the merged tree; split by first/second title occurrence.
+    chrome.bookmarks.getTree((tree: chrome.bookmarks.BookmarkTreeNode[]) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      const nodes = tree as unknown as ChromeBookmarkNode[];
+      const split = splitTreeByBucket(nodes || []);
+      let bucketNodes = bucket === 'account' ? split.account : split.device;
+      // Single-bucket profiles put everything in account; device falls back to account.
+      if (!bucketNodes.length) bucketNodes = split.account;
+      // The bar is the "Bookmarks bar" node within this bucket's top level.
+      const bar =
+        bucketNodes.filter((n: ChromeBookmarkNode) => {
+          return (n.title || '').toLowerCase() === 'bookmarks bar';
+        })[0] ||
+        bucketNodes.filter((n: ChromeBookmarkNode) => n.type === 'folder')[0] ||
+        null;
+      const pool: ChromeBookmarkNode[] =
+        bar && bar.children
+          ? bar.children.filter((n: ChromeBookmarkNode) => n.type === 'folder')
+          : [];
+      resolve({
+        categories: pool.map((f: ChromeBookmarkNode) => {
+          return { id: f.id, title: f.title, parentId: f.parentId };
+        }),
+        barId: bar ? bar.id : null,
+      });
+    });
+  });
+}
+
+// Resolve a folder id to its node plus full path for the verify toast hierarchy.
+export function findFolderWithPath(
+  _tree: unknown,
+  id: string,
+): Promise<{ folder: ChromeBookmarkNode | null; path: string }> {
+  return new Promise<{ folder: ChromeBookmarkNode | null; path: string }>((resolve, reject) => {
+    chrome.bookmarks.getTree((t: chrome.bookmarks.BookmarkTreeNode[]) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      const nodes = t as unknown as ChromeBookmarkNode[];
+      let found: ChromeBookmarkNode | null = null;
+      let foundPath = '';
+      let foundTitle = '';
+      // Walk the tree tracking the " / "-joined folder names so the toast can show the hierarchy.
+      const walk = (n: ChromeBookmarkNode, curPath: string): void => {
+        if (found) return;
+        const isFolder = n.type === 'folder' || (n.type !== 'bookmark' && n.children && !n.url);
+        const nextPath =
+          isFolder && n.id !== '0' ? (curPath ? curPath + ' / ' + n.title : n.title) : curPath;
+        if (n.id === id) {
+          found = n;
+          foundTitle = n.title || '';
+          foundPath = nextPath || n.title || 'Folder';
+          return;
+        }
+        (n.children || []).forEach((c: ChromeBookmarkNode) => walk(c, nextPath));
+      };
+      walk((nodes && nodes[0]) || ({ children: [] } as unknown as ChromeBookmarkNode), '');
+      resolve({ folder: found, path: foundPath || foundTitle || 'Folder' });
+    });
+  });
+}
+
 // Resolve a folder id to its node so we can name the target in the verify card.
 export function findFolderById(_tree: unknown, id: string): Promise<ChromeBookmarkNode | null> {
   return new Promise<ChromeBookmarkNode | null>((resolve, reject) => {
@@ -64,8 +130,12 @@ function assertNotProtectedFolder(folderId: string): Promise<void> {
   });
 }
 
-// Return the existing folder id for name, or create it; avoids duplicate category folders.
-export function getOrCreateFolder(name: string, categories: Category[]): Promise<string> {
+// Return the existing folder id for name, or create it under parentId; avoids duplicate category folders.
+export function getOrCreateFolder(
+  name: string,
+  categories: Category[],
+  parentId?: string | null,
+): Promise<string> {
   const existing = (categories || []).filter((c: Category) => {
     return c.title.toLowerCase() === String(name).toLowerCase();
   })[0];
@@ -78,8 +148,12 @@ export function getOrCreateFolder(name: string, categories: Category[]): Promise
     return Promise.reject(e);
   }
   return new Promise<string>((resolve, reject) => {
-    // chrome.bookmarks.create without a parent lands under the default location.
-    chrome.bookmarks.create({ title: name }, (node: chrome.bookmarks.BookmarkTreeNode) => {
+    // chrome.bookmarks.create with parentId lands in the target bucket's bar.
+    const props: chrome.bookmarks.CreateDetails =
+      parentId != null && String(parentId).length > 0
+        ? { title: name, parentId: String(parentId) }
+        : ({ title: name } as chrome.bookmarks.CreateDetails);
+    chrome.bookmarks.create(props, (node: chrome.bookmarks.BookmarkTreeNode) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
       resolve(node.id);
     });
