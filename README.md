@@ -135,4 +135,3 @@ Run `npm run typecheck && npm run lint && npm run format:check` before submittin
 - `lib/verify_overlay.ts` — in-page verify toast (Shadow DOM, Keep/Undo) injected after capture via `chrome.scripting`.
 - `entrypoints/options/` — extension Options page (`index.html`, `main.ts`, `style.css`): API key + classifier prompt.
 - `tools/` — demo seeders (`seed-console.js`, `seed-random-bookmarks.ts`).
-- `PROJECT.md` — accepted scope and done-means (Draft).
