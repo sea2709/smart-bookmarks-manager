@@ -23,6 +23,8 @@ export interface VerifyToastPayload {
   existingParentName?: string;
   /* Full folder path where duplicate already lived; shown in duplicate toast. */
   existingParentPath?: string;
+  /* Epoch ms when the bookmark save succeeded; toast auto-dismisses 15s after this. */
+  savedAt?: number;
 }
 
 /* Serializable payload for the in-progress toast shown while capture runs. */
@@ -64,7 +66,13 @@ export function removeVerifyToast(): void {
 export function renderVerifyToast(payload: VerifyToastPayload, css: string): void {
   try {
     const HOST_ID = 'sbm-verify-host';
-    // Reset the 15s auto-dismiss window when the toast refreshes.
+    // Auto-dismiss 15s after the successful save, not 15s after this toast opens.
+    const savedAtRaw = payload && typeof payload.savedAt === 'number' ? payload.savedAt : NaN;
+    const autoDismissDelayMs =
+      typeof savedAtRaw === 'number' && isFinite(savedAtRaw)
+        ? Math.max(0, 15000 - (Date.now() - savedAtRaw))
+        : 15000;
+    // Clear any prior timer so a refreshed toast recomputes from the same save time.
     let autoTimer: number | null = null;
     const clearAutoTimer = (): void => {
       try {
@@ -81,11 +89,11 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
         /* ignore */
       }
     };
-    // Arm the 15s auto-dismiss; the action fires as Keep like Esc/✕.
+    // Arm the save-anchored auto-dismiss; the action fires as Keep like Esc/✕.
     const armAutoTimer = (onFire: () => void): void => {
       clearAutoTimer();
       try {
-        autoTimer = window.setTimeout(onFire, 15000);
+        autoTimer = window.setTimeout(onFire, autoDismissDelayMs);
         const w = window as unknown as { __sbmVerifyTimer?: number | null };
         w.__sbmVerifyTimer = autoTimer;
       } catch {
@@ -354,7 +362,7 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     if (undoBtn) undoBtn.addEventListener('click', () => act('UNDO_PENDING'));
     if (viewMoreBtn) viewMoreBtn.addEventListener('click', openPanel);
     if (closeBtn) closeBtn.addEventListener('click', () => act('KEEP_PENDING'));
-    // Esc keeps; the toast auto-dismisses as Keep after 15s if the user never acts.
+    // Esc keeps; the toast auto-dismisses as Keep 15s after the save if the user never acts.
     const onEscGlobal = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -377,7 +385,7 @@ export function renderVerifyToast(payload: VerifyToastPayload, css: string): voi
     } catch {
       /* ignore */
     }
-    // Auto-dismiss as Keep after 15s; skip if a Keep/Undo click is already in flight.
+    // Auto-dismiss as Keep 15s after the save; skip if a Keep/Undo click is already in flight.
     armAutoTimer(() => {
       if (keepBtn && keepBtn.disabled) return;
       act('KEEP_PENDING');
@@ -482,6 +490,8 @@ export function showVerifyToast(tabId: number, pending: PendingVerification): Pr
     wasDuplicate: pending.wasDuplicate,
     existingParentName: pending.existingParentName,
     existingParentPath: pending.existingParentPath,
+    // Only a new save anchors the 15s countdown; duplicates have no save so they stay toast-open based.
+    savedAt: pending.wasDuplicate ? undefined : pending.timestamp,
   };
   // chrome.scripting runs the toast function in the tab; fails quietly on restricted pages.
   // The function is serialized, so the CSS string must travel as an arg, not a closure.

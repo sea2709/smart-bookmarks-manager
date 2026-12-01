@@ -143,6 +143,8 @@ export function captureActiveTab(): Promise<PendingVerification> {
                     url: url,
                     targetParentId: targetParentId,
                   }).then((saved: ChromeBookmarkNode) => {
+                    // Anchor the toast 15s countdown to the successful save, not toast open.
+                    const savedAtMs = Date.now();
                     return findFolderWithPath(null, targetParentId).then(
                       (ctx: { folder: ChromeBookmarkNode | null; path: string }) => {
                         const pending: PendingVerification = {
@@ -154,7 +156,7 @@ export function captureActiveTab(): Promise<PendingVerification> {
                           targetParentName: (ctx.folder && ctx.folder.title) || 'Folder',
                           reason: pick.reason || '',
                           source: pick.source || 'muse',
-                          timestamp: Date.now(),
+                          timestamp: savedAtMs,
                           bucket: bucket,
                           targetParentPath: ctx.path,
                           wasDuplicate: false,

@@ -155,6 +155,7 @@ interface PendingVerification {
   targetParentName: string;
   reason: string;
   source: string;
+  /* Epoch ms when the bookmark save succeeded; Saved toast auto-dismisses 15s after this. */
   timestamp: number;
   /* Sync bucket the bookmark landed in; toast shows it next to the folder. */
   bucket?: 'account' | 'device';
