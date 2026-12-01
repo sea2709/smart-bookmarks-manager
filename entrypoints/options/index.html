@@ -57,10 +57,16 @@
           </ol>
         </div>
         <p id="apiKeyError" class="field-error" role="alert" hidden></p>
+        <!-- Label for the editable classifier prompt; details are appended automatically, so hint explains that. -->
         <label for="classifierPrompt"
-          >Classifier hint (add a preference line above the inputs)</label
+          >Classifier prompt (your instructions; bookmark details added automatically)</label
         >
-        <textarea id="classifierPrompt" rows="6"></textarea>
+        <textarea id="classifierPrompt" rows="6" aria-describedby="classifierPromptHint"></textarea>
+        <!-- Hint: prompt text is sent before auto-appended inputs; static help text, no Chrome API needed. -->
+        <div id="classifierPromptHint" class="muted small field-hint">
+          Your text is sent first, then the bookmark title, URL, excerpt, and folder list are added
+          automatically. Add any preferences here, e.g. “Prefer Tech for software topics.”
+        </div>
         <div class="row">
           <button id="saveSettings" type="button">Save settings</button>
           <button id="resetPrompt" type="button">Restore default prompt</button>
