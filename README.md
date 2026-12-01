@@ -31,7 +31,7 @@ The side panel has an intro paragraph, a missing-key warning banner, one unlabel
 - Bucket-scoped (All/Account/Device) with a **duplicate badge** showing precomputed duplicate groups for the current bucket.
 - Markdown rendering, typing indicator, suggestion chips, clear chat, and an offline badge when Muse Ember is unreachable (rule-based fallback handles simple commands and Q&A).
 - Protected system folders (`Bookmarks bar` / `Other bookmarks`) can never be moved, renamed, or deleted, and their names are reserved for new folders — offending previewed actions are silently dropped (with a note in the reply).
-- Duplicate answers use `normalizeUrl` ground truth: lowercased scheme/host, trailing slash stripped, fragment removed, tracking params (`utm_*`, `fbclid`, `gclid`, `msclkid`, etc.) stripped, query sorted — newest copy is the keeper.
+- Duplicate answers use `normalizeUrl` ground truth: lowercased scheme/host, trailing slash stripped, fragment removed, tracking params (`utm_*`, `fbclid`, `gclid`, `msclkid`, etc.) stripped, query sorted — newest copy is the keeper. Folder duplicates are separate: same parent + same bucket, case-insensitive (protected system folders excluded); same name under different parents is not a duplicate.
 
 ### 2. 📊 Analyze & Cleanup
 
@@ -42,7 +42,7 @@ Deterministic scan of the live bookmark tree (no model needed). Defaults to the 
   - Duplicate URLs (normalized, keep newest)
   - Empty folders (sorted by path)
   - Root-level bookmarks (outside any folder)
-  - Duplicate folder names (merge into canonical: move children then delete)
+  - Duplicate folder names (same parent + same bucket, case-insensitive, protected system folders excluded; same name under different parents is not a duplicate) (merge into canonical: move children then delete)
   - Stale (1yr+ untouched, 2yr+ flagged)
   - Untitled / generic titles
   - Broken / risky URLs triaged into three tiers: `unsafe` (`javascript:`/`data:`), `device-only` (`chrome://`, `file://`, `localhost`, non-http), `broken` (unparsable/missing host)
@@ -51,7 +51,7 @@ Deterministic scan of the live bookmark tree (no model needed). Defaults to the 
   - Top domains (top 8 with %)
 - **Suggested next steps** ordered list from findings.
 - **Interactions:** filter findings by title/path/URL, expand/collapse, per-section bulk controls (select all / exclude all, safe delete vs clean).
-- **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge, tracking clean, broken delete) with per-op error handling and undo.
+- **Cleanup:** per-section direct apply (dedupe, empty-folder delete, duplicate-folder merge (same parent + same bucket), tracking clean, broken delete) with per-op error handling and undo.
 - Mobile sync folder (`Mobile bookmarks`) is hidden from audit so totals match the visible tree.
 
 ### Capture (shortcut)
