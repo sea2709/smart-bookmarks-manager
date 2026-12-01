@@ -2883,14 +2883,6 @@ function getEmptyFolderDepth(path: string): number {
   return Math.max(0, parts.length - 1);
 }
 
-// Parent path without the last segment; empty for top-level folders.
-function getEmptyFolderParentPath(path: string): string {
-  if (!path) return '';
-  const idx = path.lastIndexOf('/');
-  if (idx === -1) return '';
-  return path.slice(0, idx).trim();
-}
-
 // Find ancestor folder ids for a target folder by walking the live tree.
 // Ancestors are expanded on Locate so the empty folder becomes visible in Browse.
 function findAncestorIds(targetId: string): string[] {
@@ -3873,19 +3865,12 @@ function appendEmptyFolderControls(body: HTMLElement, finding: AuditFinding): vo
         titleRow.appendChild(b);
       }
       main.appendChild(titleRow);
+      // Full path only — title already names the leaf, so no separate parent line.
       const path = document.createElement('div');
       path.className = 'empty-path muted';
       path.textContent = it.path || it.title || it.id;
       path.title = it.path || '';
       main.appendChild(path);
-      const parentPath = getEmptyFolderParentPath(it.path || '');
-      if (parentPath) {
-        const parent = document.createElement('div');
-        parent.className = 'empty-parent muted';
-        parent.textContent = '↳ ' + parentPath;
-        parent.title = parentPath;
-        main.appendChild(parent);
-      }
       const acts = document.createElement('span');
       acts.className = 'empty-actions';
       const locate = document.createElement('button');

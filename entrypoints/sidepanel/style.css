@@ -1824,6 +1824,7 @@ dialog::backdrop {
 }
 .empty-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   align-items: flex-start;
   padding: 6px 6px;
@@ -1863,7 +1864,9 @@ dialog::backdrop {
   margin-top: 2px;
 }
 .empty-main {
-  flex: 1 1 auto;
+  /* Basis forces actions onto their own line instead of squeezing text to one
+     line-tall overflow; title/path wrap so the row grows with its content. */
+  flex: 1 1 160px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1873,17 +1876,18 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
+/* Title wraps instead of truncating so long folder names grow the row height. */
 .empty-title {
   font-weight: 600;
   font-size: 12.5px;
   color: #202124;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 48%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .empty-depth {
   font-size: 10px;
@@ -1893,6 +1897,8 @@ dialog::backdrop {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .empty-bucket {
   font-size: 10px;
@@ -1904,25 +1910,21 @@ dialog::backdrop {
   border-radius: 999px;
   padding: 1px 6px;
   white-space: nowrap;
+  flex: 0 0 auto;
 }
+/* Path wraps instead of truncating so deep/long breadcrumbs grow the row height. */
 .empty-path {
   font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   line-height: 1.3;
 }
-.empty-parent {
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  opacity: 0.85;
-}
+/* Locate/Delete fill their own wrapped line on narrow panels; inline on wide. */
 .empty-actions {
   display: inline-flex;
   gap: 4px;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  justify-content: flex-end;
   margin-left: auto;
 }
 .empty-more {
@@ -2497,7 +2499,7 @@ dialog::backdrop {
   background: #e8f0fe !important;
   border-radius: 6px;
 }
-@media (max-width: 380px) {
+@media (max-width: 480px) {
   .audit-stats {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -2507,8 +2509,21 @@ dialog::backdrop {
   .empty-count {
     flex-basis: 100%;
   }
-  .empty-title {
-    max-width: 100%;
+  .empty-actions {
+    margin-left: 0;
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 380px) {
+  .audit-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .empty-controls {
+    gap: 4px;
+  }
+  .empty-count {
+    flex-basis: 100%;
   }
   .empty-actions {
     margin-left: 0;
