@@ -53,6 +53,21 @@ textarea {
   border-radius: 6px;
   font: inherit;
 }
+/* API key row: input stretches, reveal button stays fixed beside it. */
+.api-key-field {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.api-key-field input {
+  flex: 1;
+  min-width: 0;
+}
+.reveal-btn {
+  flex: 0 0 auto;
+  background: #fff;
+  color: #1a73e8;
+}
 /* Invalid required field: red border to flag the validation error. */
 input[aria-invalid='true'],
 input.field-error-input,

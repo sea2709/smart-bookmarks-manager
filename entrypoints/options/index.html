@@ -20,15 +20,28 @@
       <section class="card">
         <h2>Settings</h2>
         <label for="apiKey">Muse API key (required)*</label>
-        <input
-          id="apiKey"
-          type="password"
-          autocomplete="off"
-          placeholder="LLM..."
-          required
-          aria-invalid="false"
-          aria-describedby="apiKeyHint apiKeyError"
-        />
+        <!-- Wrapper so the reveal toggle sits beside the input without breaking the field layout. -->
+        <div class="api-key-field">
+          <input
+            id="apiKey"
+            type="password"
+            autocomplete="off"
+            placeholder="LLM..."
+            required
+            aria-invalid="false"
+            aria-describedby="apiKeyHint apiKeyError"
+          />
+          <button
+            id="toggleApiKeyVisibility"
+            type="button"
+            class="reveal-btn"
+            aria-pressed="false"
+            aria-controls="apiKey"
+            aria-label="Show Muse API key"
+          >
+            Show
+          </button>
+        </div>
         <!-- Hint: where to get a Muse API key; static help text, no Chrome API needed. -->
         <div id="apiKeyHint" class="muted small field-hint">
           <p class="field-hint-title">How to create a key:</p>

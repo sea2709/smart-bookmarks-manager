@@ -57,8 +57,22 @@ function loadSettings(): void {
     });
 }
 
+// Toggle the API key between masked and plain text so the user can check their entry.
+function toggleApiKeyVisibility(): void {
+  const input = $('apiKey') as HTMLInputElement;
+  const toggle = $('toggleApiKeyVisibility') as HTMLButtonElement;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  toggle.textContent = show ? 'Hide' : 'Show';
+  toggle.setAttribute('aria-pressed', String(show));
+  toggle.setAttribute('aria-label', show ? 'Hide Muse API key' : 'Show Muse API key');
+}
+
 // Wire Save / Restore / Test buttons to background settings calls.
 function bind(): void {
+  ($('toggleApiKeyVisibility') as HTMLButtonElement).addEventListener('click', () => {
+    toggleApiKeyVisibility();
+  });
   const apiKeyInput = $('apiKey') as HTMLInputElement;
   // Clear the error as soon as the user types a non-empty key.
   apiKeyInput.addEventListener('input', () => {
