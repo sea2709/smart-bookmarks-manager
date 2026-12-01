@@ -1816,11 +1816,7 @@ dialog::backdrop {
   border-radius: 8px;
   background: #fafbfc;
   padding: 4px;
-  max-height: 260px;
   overflow: auto;
-}
-.empty-list.is-expanded {
-  max-height: 380px;
 }
 .empty-row {
   display: flex;
