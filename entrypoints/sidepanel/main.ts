@@ -1236,27 +1236,68 @@ function applyTree(tree: ChromeBookmarkNode[]): void {
   }
 }
 
+// Timeout id that auto-dismisses the "No changes." hint; reset on each refresh.
+let treeStatusTimer: number | null = null;
+
+// Clear the refresh status hint and cancel its auto-dismiss timer.
+function clearTreeStatus(): void {
+  if (treeStatusTimer != null) {
+    window.clearTimeout(treeStatusTimer);
+    treeStatusTimer = null;
+  }
+  const status = $('treeStatus');
+  if (status) status.textContent = '';
+}
+
+// Show the refresh status hint and auto-dismiss it after a few seconds.
+function showTreeStatus(msg: string): void {
+  clearTreeStatus();
+  const status = $('treeStatus');
+  if (!status) return;
+  status.textContent = msg;
+  treeStatusTimer = window.setTimeout(() => {
+    treeStatusTimer = null;
+    const el = $('treeStatus');
+    if (el) el.textContent = '';
+  }, 3000);
+}
+
+// True when two trees hold identical data; used to tell a manual refresh it changed nothing.
+function treesEqual(a: ChromeBookmarkNode[], b: ChromeBookmarkNode[]): boolean {
+  return JSON.stringify(a || []) === JSON.stringify(b || []);
+}
+
 // Re-fetch the full tree; prefers background but falls back to direct chrome.bookmarks.
-function refreshTree(): void {
+// Returns a promise so the Refresh button can show spinning/disabled feedback until done.
+// fromRefreshButton is true only for the manual ↻ click, which shows "No changes." when the
+// fetched tree matches the current one (automatic refreshes stay silent).
+function refreshTree(fromRefreshButton = false): Promise<void> {
   const err = $('treeError');
   if (err) err.textContent = '';
+  clearTreeStatus();
   if (!hasInitializedTree) {
     showSkeleton();
   }
-  send({ type: 'GET_BOOKMARK_TREE' })
+  // Apply a fetched tree and, for manual clicks, note when it changed nothing.
+  const applyAndNote = (tree: ChromeBookmarkNode[]): void => {
+    const unchanged = fromRefreshButton && hasInitializedTree && treesEqual(lastTree, tree);
+    applyTree(tree);
+    if (unchanged) showTreeStatus('No changes.');
+  };
+  return send({ type: 'GET_BOOKMARK_TREE' })
     .then((r: PanelResponse) => {
       if (r.ok && r.tree) {
-        applyTree(r.tree);
+        applyAndNote(r.tree);
         return;
       }
       // Stale background returns "unknown message" — use direct fetch from this page instead.
-      if (r.error === 'unknown message') return directGetTree().then((tree) => applyTree(tree));
+      if (r.error === 'unknown message') return directGetTree().then((tree) => applyAndNote(tree));
       if (err) err.textContent = r.error || 'Failed to load tree.';
     })
     .catch(() => {
       // Background worker inactive / lastError — try direct; show reload hint if that also fails.
       directGetTree()
-        .then((tree: ChromeBookmarkNode[]) => applyTree(tree))
+        .then((tree: ChromeBookmarkNode[]) => applyAndNote(tree))
         .catch(() => {
           if (err)
             err.textContent =
@@ -5785,15 +5826,20 @@ function trapOverlayFocus(e: KeyboardEvent, overlay: HTMLElement): void {
 }
 
 // Toggle bookmark chat overlay on/off; dims tree, inerts it, traps focus inside chat.
+// When open, also covers the "Bookmark active tab" / "Settings" row and hint below
+// the tree (is-chat-open hides them) so the chat overlay gets their vertical space.
 function toggleChatOverlay(force?: boolean): void {
   const overlay = $('chatOverlay') as HTMLElement | null;
   const toggle = $('toggleChatBtn') as HTMLButtonElement | null;
   const treeWrap = document.querySelector('.tree-wrap') as HTMLElement | null;
+  // Browse body hosts the expanded-chat class that covers the bottom actions/hints.
+  const browseBody = document.querySelector('.browse-body') as HTMLElement | null;
   const tree = $('bookmarkTree') as HTMLElement | null;
   if (!overlay) return;
   const willOpen = typeof force === 'boolean' ? force : overlay.hidden;
   overlay.hidden = !willOpen;
   if (treeWrap) treeWrap.classList.toggle('is-overlay-open', willOpen);
+  if (browseBody) browseBody.classList.toggle('is-chat-open', willOpen);
   if (toggle) toggle.setAttribute('aria-expanded', String(willOpen));
   if (tree) {
     // Inert + hide from AT while overlay covers the tree.
@@ -5893,10 +5939,25 @@ function bind(): void {
   });
   // --- Hierarchy browser bindings ---
   const refreshBtn = $('refreshTreeBtn') as HTMLButtonElement | null;
-  if (refreshBtn)
-    refreshBtn.addEventListener('click', () => {
-      refreshTree();
+  if (refreshBtn) {
+    const btn = refreshBtn;
+    // Spin + disable while the tree reloads so a manual refresh shows visible feedback
+    // even when bookmarks are unchanged (identical re-render otherwise looks like a no-op);
+    // "No changes." is shown next to the button when the tree matches.
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add('is-refreshing');
+      btn.setAttribute('aria-busy', 'true');
+      btn.title = 'Refreshing…';
+      void refreshTree(true).finally(() => {
+        btn.disabled = false;
+        btn.classList.remove('is-refreshing');
+        btn.removeAttribute('aria-busy');
+        btn.title = 'Reload bookmark tree';
+      });
     });
+  }
   const expandBtn = $('expandAllBtn') as HTMLButtonElement | null;
   if (expandBtn) expandBtn.addEventListener('click', expandAllFolders);
   const collapseBtn = $('collapseAllBtn') as HTMLButtonElement | null;

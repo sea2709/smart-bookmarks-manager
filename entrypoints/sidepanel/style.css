@@ -137,6 +137,15 @@ details[open] > .section-header .section-caret {
   gap: 8px;
   position: relative;
 }
+/* Expanded chat: while chat is open, the bottom actions and hints below the tree
+   are covered (hidden) so the chat overlay grows into their space. Top toolbars
+   (search, bucket picker) stay visible. */
+.browse-body.is-chat-open .browse-actions,
+.browse-body.is-chat-open .capture-help,
+.browse-body.is-chat-open #captureError,
+.browse-body.is-chat-open #treeError {
+  display: none;
+}
 .browse-count:empty {
   display: none;
 }
@@ -939,6 +948,22 @@ button:disabled {
   /* Stretch with Chat to the toolbar height so both controls align. */
   align-self: stretch;
 }
+/* Spin while a manual refresh is in flight so the click shows visible feedback. */
+#refreshTreeBtn.is-refreshing {
+  opacity: 0.6;
+  pointer-events: none;
+  animation: refreshSpin 0.8s linear infinite;
+}
+@keyframes refreshSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #refreshTreeBtn.is-refreshing {
+    animation: none;
+  }
+}
 .muted {
   color: #5f6368;
 }
@@ -948,6 +973,13 @@ button:disabled {
   margin: 0;
 }
 .error:empty {
+  display: none;
+}
+/* Refresh status: collapsed when empty so it never reserves blank space. */
+#treeStatus {
+  margin: 0;
+}
+#treeStatus:empty {
   display: none;
 }
 
