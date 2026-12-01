@@ -280,6 +280,8 @@ interface BookmarkAudit {
 interface AuditFolderInfo {
   id: string;
   title: string;
+  /* Parent folder id (Chrome node parentId); used to scope duplicate-folder checks. */
+  parentId?: string;
   path: string;
   depth: number;
   childCount: number;

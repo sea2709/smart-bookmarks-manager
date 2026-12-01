@@ -151,6 +151,7 @@ function flattenTree(
       folders.push({
         id: node.id,
         title: node.title,
+        parentId: node.parentId,
         path,
         depth,
         childCount,
@@ -509,7 +510,8 @@ export function analyzeTree(
   const emptyFolders = [...folders]
     .filter((f) => f.childCount === 0 && !isProtectedAuditFolder(f))
     .sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
-  // Duplicate folder names (case-insensitive) per-bucket: reuse across buckets is not a dup.
+  // Duplicate folder names (case-insensitive) only under the same parent:
+  // same name under different parents (or buckets) is not a duplicate.
   const folderByName = new Map<string, AuditFolderInfo[]>();
   // Protected system folders never take part in duplicate-folder merges.
   folders
@@ -517,8 +519,15 @@ export function analyzeTree(
     .forEach((f) => {
       const k = f.title.trim().toLowerCase();
       if (!k) return;
-      // Bucket-scoped key: canonical folder always lives in the same bucket as its dups.
-      const scopedKey = (f.bucket || '') + '\u0000' + k;
+      // Parent-scoped key: same name under different parents must not group.
+      // parentId is authoritative; path-derived parent is a fallback for trees without ids.
+      const parentKey =
+        f.parentId != null && f.parentId !== ''
+          ? f.parentId
+          : f.path.includes(' / ')
+            ? f.path.slice(0, f.path.lastIndexOf(' / '))
+            : '';
+      const scopedKey = (f.bucket || '') + '\u0000' + parentKey + '\u0000' + k;
       const arr = folderByName.get(scopedKey) || [];
       arr.push(f);
       folderByName.set(scopedKey, arr);
