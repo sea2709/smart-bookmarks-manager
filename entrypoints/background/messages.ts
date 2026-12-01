@@ -201,7 +201,7 @@ export function onMessage(
         },
       );
     if (msg.type === 'MOVE_BOOKMARK')
-      return moveBookmarkNode(msg.bookmarkId, msg.newParentId).then(
+      return moveBookmarkNode(msg.bookmarkId, msg.newParentId, msg.index).then(
         () => {
           notifyPanel('TREE_CHANGED');
           notifyPanel('PENDING_UPDATED');

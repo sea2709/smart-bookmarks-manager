@@ -49,6 +49,8 @@ let pendingRenameNode: ChromeBookmarkNode | null = null;
 let nodeMenuTrigger: HTMLButtonElement | null = null;
 // Node that triggered the move picker for focus restoration.
 let movePickerTrigger: HTMLElement | null = null;
+// Move-picker kind for the open picker: folders exclude self/descendants as destinations.
+let movePickerNodeType: 'bookmark' | 'folder' = 'bookmark';
 // --- Bookmark chat state ---
 // Conversation thread; history is sent to Muse on each turn for follow-ups.
 let chatHistory: BookmarkChatTurn[] = [];
@@ -453,7 +455,8 @@ function cloneNode(node: ChromeBookmarkNode): ChromeBookmarkNode {
 /* ---------- Tree actions (background with direct fallback) ---------- */
 
 // Move via background; falls back to direct chrome.bookmarks when background is stale.
-function moveNode(id: string, newParentId: string): Promise<void> {
+// newParentId re-parents (omit to reorder in place); index sets the 0-based sibling slot.
+function moveNode(id: string, newParentId?: string, index?: number): Promise<void> {
   // chrome.bookmarks.move is skipped for protected system folders (background rejects too).
   const moving = findNode(lastTree, id);
   if (moving && isProtectedFolderNode(moving)) {
@@ -461,16 +464,23 @@ function moveNode(id: string, newParentId: string): Promise<void> {
       new Error('Cannot move "' + (moving.title || id) + '". It is a protected system folder.'),
     );
   }
-  return send({ type: 'MOVE_BOOKMARK', bookmarkId: id, newParentId: newParentId })
+  // chrome.bookmarks.move cannot re-parent a folder into itself or its descendant.
+  if (newParentId && moving && isFolderNode(moving) && isDescendant(lastTree, id, newParentId)) {
+    return Promise.reject(
+      new Error('Cannot move "' + (moving.title || id) + '" into itself or its subfolder.'),
+    );
+  }
+  return send({ type: 'MOVE_BOOKMARK', bookmarkId: id, newParentId: newParentId, index: index })
     .then((r: PanelResponse) => {
       if (!r.ok) {
-        if (r.error === 'unknown message') return directMove(id, newParentId);
+        if (r.error === 'unknown message') return directMove(id, newParentId, index);
         throw new Error(r.error || 'move failed');
       }
     })
     .catch((e: Error) => {
       // send() rejects on lastError; also fall back to direct.
-      if (e.message && e.message.includes('unknown message')) return directMove(id, newParentId);
+      if (e.message && e.message.includes('unknown message'))
+        return directMove(id, newParentId, index);
       throw e;
     });
 }
@@ -886,7 +896,7 @@ function makeMenuItem(label: string, danger: boolean, onPick: () => void): HTMLB
 }
 
 // Open the shared kebab dropdown anchored to the trigger.
-// Folders offer + Folder / Rename / Delete; bookmarks offer Rename / Move / Delete.
+// Folders offer + Folder / Rename / Move / Delete; bookmarks offer Rename / Move / Delete.
 function openNodeMenu(trigger: HTMLButtonElement, node: ChromeBookmarkNode): void {
   const menu = $('nodeMenu') as HTMLElement | null;
   if (!menu) return;
@@ -904,15 +914,22 @@ function openNodeMenu(trigger: HTMLButtonElement, node: ChromeBookmarkNode): voi
         openCreateFolderDialog(node.id, node.title || 'folder'),
       ),
     );
-    // Protected system folders keep + Folder but offer no Rename/Delete.
+    // Protected system folders keep + Folder but offer no Rename/Move/Delete.
     if (!isProtectedFolderNode(node)) {
       menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
+      menu.appendChild(
+        makeMenuItem('Move', false, () =>
+          openMovePicker(trigger, node.id, node.parentId, 'folder'),
+        ),
+      );
       menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, true)));
     }
   } else {
     menu.appendChild(makeMenuItem('Rename', false, () => openRenameDialog(node)));
     menu.appendChild(
-      makeMenuItem('Move', false, () => openMovePicker(trigger, node.id, node.parentId)),
+      makeMenuItem('Move', false, () =>
+        openMovePicker(trigger, node.id, node.parentId, 'bookmark'),
+      ),
     );
     menu.appendChild(makeMenuItem('Delete', true, () => openDeleteDialog(node, false)));
   }
@@ -953,8 +970,13 @@ function makeKebabButton(node: ChromeBookmarkNode): HTMLButtonElement {
 /* ---------- Move picker (replaces 64px select) ---------- */
 
 // Open the folder-picker popover anchored to the trigger; supports search.
-// Toggles closed when the same trigger is clicked again.
-function openMovePicker(trigger: HTMLElement, bookmarkId: string, currentParentId?: string): void {
+// Toggles closed when the same trigger is clicked again. Works for bookmarks and folders.
+function openMovePicker(
+  trigger: HTMLElement,
+  nodeId: string,
+  currentParentId?: string,
+  nodeType: 'bookmark' | 'folder' = 'bookmark',
+): void {
   const picker = $('movePicker') as HTMLElement | null;
   if (!picker) return;
   if (!picker.hidden && movePickerTrigger === trigger) {
@@ -962,6 +984,7 @@ function openMovePicker(trigger: HTMLElement, bookmarkId: string, currentParentI
     return;
   }
   movePickerTrigger = trigger;
+  movePickerNodeType = nodeType;
   const scrim = $('movePickerScrim') as HTMLElement | null;
   const search = $('movePickerSearch') as HTMLInputElement | null;
   picker.hidden = false;
@@ -974,11 +997,11 @@ function openMovePicker(trigger: HTMLElement, bookmarkId: string, currentParentI
   if (search) {
     search.value = '';
   }
-  renderMovePickerList(bookmarkId, currentParentId || '', '');
+  renderMovePickerList(nodeId, currentParentId || '', '');
   if (search) setTimeout(() => search.focus(), 0);
   if (search) {
     search.oninput = () => {
-      renderMovePickerList(bookmarkId, currentParentId || '', search.value || '');
+      renderMovePickerList(nodeId, currentParentId || '', search.value || '');
     };
   }
 }
@@ -993,48 +1016,134 @@ function closeMovePicker(): void {
     movePickerTrigger.focus();
     movePickerTrigger = null;
   }
+  movePickerNodeType = 'bookmark';
 }
 
-// Render picker rows filtered by query, excluding the current folder.
-function renderMovePickerList(bookmarkId: string, currentParentId: string, query: string): void {
+// Build one labelled Move-picker row (folder destination or reorder position).
+function makeMovePickerItem(
+  label: string,
+  indentDepth: number,
+  onPick: () => void,
+): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'move-picker-item';
+  const indent = document.createElement('span');
+  indent.className = 'indent';
+  indent.textContent = '─'.repeat(indentDepth) + ' ';
+  const span = document.createElement('span');
+  span.textContent = label;
+  btn.appendChild(indent);
+  btn.appendChild(span);
+  btn.addEventListener('click', () => {
+    closeMovePicker();
+    onPick();
+  });
+  return btn;
+}
+
+// Render picker rows: reorder positions in the current folder + folder destinations.
+// Folders exclude themselves and descendants; searching hides the reorder section.
+function renderMovePickerList(nodeId: string, currentParentId: string, query: string): void {
   const list = $('movePickerList') as HTMLElement | null;
   if (!list) return;
   list.innerHTML = '';
   const q = query.trim().toLowerCase();
-  const options = folderOptions.filter((o: FolderOption) => o.id !== currentParentId);
-  const filtered = q
-    ? options.filter((o: FolderOption) => o.path.toLowerCase().includes(q))
-    : options;
-  if (filtered.length === 0) {
+  // chrome.bookmarks.move cannot re-parent a folder into itself/descendant — hide those.
+  const forbidden = new Set<string>();
+  if (movePickerNodeType === 'folder') collectSubtreeIds(nodeId, forbidden);
+  const doMove = (
+    destParentId: string | undefined,
+    index?: number,
+    destFolderId?: string,
+  ): void => {
+    moveNode(nodeId, destParentId, index)
+      .then(() => {
+        if (destFolderId) expandedFolders.add(destFolderId);
+        refreshTree();
+      })
+      .catch((err: Error) => {
+        $('treeError').textContent = err.message;
+      });
+  };
+  // Search mode: plain folder destinations (current folder excluded as before).
+  if (q) {
+    const options = folderOptions.filter(
+      (o: FolderOption) => o.id !== currentParentId && !forbidden.has(o.id),
+    );
+    const filtered = options.filter((o: FolderOption) => o.path.toLowerCase().includes(q));
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'move-picker-empty';
+      empty.textContent = 'No folders match "' + query + '".';
+      list.appendChild(empty);
+      return;
+    }
+    filtered.slice(0, 120).forEach((opt: FolderOption) => {
+      list.appendChild(
+        makeMovePickerItem(opt.path, opt.depth, () => doMove(opt.id, undefined, opt.id)),
+      );
+    });
+    return;
+  }
+  // Reorder in the current folder: every gap becomes a pickable position.
+  const siblings = getSiblingsForParent(currentParentId);
+  const oldIndex = siblings.findIndex((s: ChromeBookmarkNode) => s.id === nodeId);
+  if (siblings.length > 1 && oldIndex >= 0) {
+    const heading = document.createElement('div');
+    heading.className = 'move-picker-heading';
+    const here =
+      !currentParentId || currentParentId === '0'
+        ? 'top level'
+        : '"' + displayPathFor(currentParentId) + '"';
+    heading.textContent =
+      'Reorder in ' + here + ' — position ' + (oldIndex + 1) + ' of ' + siblings.length;
+    list.appendChild(heading);
+    const without = siblings.filter((s: ChromeBookmarkNode) => s.id !== nodeId);
+    for (let pos = 0; pos <= without.length; pos++) {
+      if (pos === oldIndex) continue; // Already here; the heading shows the current slot.
+      const prev = without[pos - 1];
+      const next = without[pos];
+      let label: string;
+      if (pos === 0)
+        label = 'Position 1 — first (before "' + (next ? next.title || '…' : '…') + '")';
+      else if (pos === without.length)
+        label =
+          'Position ' + (pos + 1) + ' — last (after "' + (prev ? prev.title || '…' : '…') + '")';
+      else
+        label =
+          'Position ' +
+          (pos + 1) +
+          ' — between "' +
+          (prev ? prev.title || '…' : '…') +
+          '" and "' +
+          (next ? next.title || '…' : '…') +
+          '"';
+      const finalIndex = pos;
+      list.appendChild(
+        makeMovePickerItem(label, 0, () => doMove(currentParentId || undefined, finalIndex)),
+      );
+    }
+    const divider = document.createElement('div');
+    divider.className = 'move-picker-heading';
+    divider.textContent = 'Move to another folder (added to end)';
+    list.appendChild(divider);
+  }
+  // Folder destinations (current folder lives in the reorder section above).
+  const rest = folderOptions.filter(
+    (o: FolderOption) => o.id !== currentParentId && !forbidden.has(o.id),
+  );
+  if (rest.length === 0 && siblings.length <= 1) {
     const empty = document.createElement('div');
     empty.className = 'move-picker-empty';
-    empty.textContent = q ? 'No folders match "' + query + '".' : 'No folders.';
+    empty.textContent = 'No other folders.';
     list.appendChild(empty);
     return;
   }
-  filtered.slice(0, 120).forEach((opt: FolderOption) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'move-picker-item';
-    const indent = document.createElement('span');
-    indent.className = 'indent';
-    indent.textContent = '─'.repeat(opt.depth) + ' ';
-    const label = document.createElement('span');
-    label.textContent = opt.path;
-    btn.appendChild(indent);
-    btn.appendChild(label);
-    btn.addEventListener('click', () => {
-      closeMovePicker();
-      moveNode(bookmarkId, opt.id)
-        .then(() => {
-          expandedFolders.add(opt.id);
-          refreshTree();
-        })
-        .catch((err: Error) => {
-          $('treeError').textContent = err.message;
-        });
-    });
-    list.appendChild(btn);
+  rest.slice(0, 120).forEach((opt: FolderOption) => {
+    list.appendChild(
+      makeMovePickerItem(opt.path, opt.depth, () => doMove(opt.id, undefined, opt.id)),
+    );
   });
 }
 
@@ -1175,6 +1284,65 @@ function findParentId(tree: ChromeBookmarkNode[], id: string): string | null {
   };
   (tree || []).forEach(walk);
   return parent;
+}
+
+// Ordered children of a parent ('' / '0' = top level), deduped by id in tree order.
+// chrome.bookmarks indexes count every child, so keep hidden folders for index math.
+function getSiblingsForParent(parentId: string): ChromeBookmarkNode[] {
+  const raw: ChromeBookmarkNode[] | null =
+    !parentId || parentId === '0'
+      ? (lastTree[0] && lastTree[0].children) || lastTree || []
+      : (findNode(lastTree, parentId)?.children as ChromeBookmarkNode[] | undefined) || [];
+  const seen = new Set<string>();
+  const out: ChromeBookmarkNode[] = [];
+  for (const n of raw || []) {
+    if (!n || seen.has(n.id)) continue;
+    seen.add(n.id);
+    out.push(n);
+  }
+  return out;
+}
+
+// Add a node id plus every descendant id to a set; used to forbid folder self/descendant drops.
+function collectSubtreeIds(id: string, into: Set<string>): void {
+  const start = findNode(lastTree, id);
+  if (!start) {
+    into.add(id);
+    return;
+  }
+  const walk = (n: ChromeBookmarkNode): void => {
+    into.add(n.id);
+    (n.children || []).forEach(walk);
+  };
+  walk(start);
+}
+
+// True when a sibling insertion is a no-op (already at that gap).
+function isNoOpReorder(oldIndex: number, finalIndex: number): boolean {
+  return finalIndex === oldIndex;
+}
+
+// Convert "insert before/after target sibling" to the chrome.bookmarks final index.
+// targetIndex is the sibling's current index including the dragged node; final index
+// counts siblings after the dragged node is removed.
+function reorderIndexFor(oldIndex: number, targetIndex: number, after: boolean): number {
+  const gap = after ? targetIndex + 1 : targetIndex;
+  return gap > oldIndex ? gap - 1 : gap;
+}
+
+// Clear every drag indicator after a drop or drag end.
+function clearDropIndicators(): void {
+  document.querySelectorAll('.drag-over,.drop-before,.drop-after').forEach((el: Element) => {
+    el.classList.remove('drag-over', 'drop-before', 'drop-after');
+  });
+}
+
+// Resolve which drop zone the pointer is in for a row of the given height.
+function dropZone(e: DragEvent, el: HTMLElement): 'before' | 'into' | 'after' {
+  const rect = el.getBoundingClientRect();
+  if (e.clientY < rect.top + rect.height * 0.33) return 'before';
+  if (e.clientY > rect.top + rect.height * 0.67) return 'after';
+  return 'into';
 }
 
 /* ---------- Rendering ---------- */
@@ -1457,7 +1625,7 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
   header.appendChild(title);
   if (childCount) header.appendChild(count);
   header.appendChild(makeKebabButton(node));
-  // Drag source for folders (move folder onto another folder).
+  // Drag source for folders (move folder onto/around siblings).
   header.addEventListener('dragstart', (e: DragEvent) => {
     dragId = node.id;
     dragType = 'folder';
@@ -1471,35 +1639,96 @@ function renderFolder(node: ChromeBookmarkNode): HTMLElement {
     dragId = null;
     dragType = null;
     header.classList.remove('dragging');
-    document
-      .querySelectorAll('.drag-over')
-      .forEach((el: Element) => el.classList.remove('drag-over'));
+    clearDropIndicators();
   });
-  // Drop target: accept bookmarks/folders dragged onto this folder.
+  // Drop target zones: top/bottom edge = reorder before/after this sibling;
+  // middle = move into this folder. Highlights track the pointer zone live.
   header.addEventListener('dragover', (e: DragEvent) => {
     e.preventDefault();
+    const targetId = dragId;
+    if (!targetId || targetId === node.id) return;
+    const dragged = findNode(lastTree, targetId);
+    if (dragged && isProtectedFolderNode(dragged)) return;
+    const zone = dropZone(e, header);
+    clearDropIndicators();
+    if (zone === 'into') {
+      // Do not allow dropping a folder into its own descendant.
+      if (dragType === 'folder' && isDescendant(lastTree, targetId, node.id)) return;
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      header.classList.add('drag-over');
+      return;
+    }
+    const destParent = node.parentId || findParentId(lastTree, node.id) || '';
+    // Reordering into the dragged folder's own subtree is a self-parent — blocked.
+    if (
+      dragType === 'folder' &&
+      destParent &&
+      (destParent === targetId || isDescendant(lastTree, targetId, destParent))
+    )
+      return;
+    const targetIndex = getSiblingsForParent(destParent).findIndex(
+      (s: ChromeBookmarkNode) => s.id === node.id,
+    );
+    if (targetIndex < 0) return;
+    // Cross-parent insert and same-parent reorder both show the edge line.
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    header.classList.add('drag-over');
+    header.classList.add(zone === 'before' ? 'drop-before' : 'drop-after');
   });
-  header.addEventListener('dragleave', () => header.classList.remove('drag-over'));
+  header.addEventListener('dragleave', () => {
+    header.classList.remove('drag-over', 'drop-before', 'drop-after');
+  });
   header.addEventListener('drop', (e: DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    header.classList.remove('drag-over');
     const dragoverId = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || dragId;
     const type = dragType;
+    clearDropIndicators();
     if (!dragoverId) return;
     // Protected system folders are never dropped/moved, even if drag data is stale.
     const dragged = findNode(lastTree, dragoverId);
     if (dragged && isProtectedFolderNode(dragged)) return;
     if (dragoverId === node.id) return; // cannot drop onto itself
-    // Do not allow dropping a folder into its own descendant.
-    if (type === 'folder' && isDescendant(lastTree, dragoverId, node.id)) return;
+    const zone = dropZone(e, header);
+    if (zone === 'into') {
+      // Do not allow dropping a folder into its own descendant.
+      if (type === 'folder' && isDescendant(lastTree, dragoverId, node.id)) return;
+      if (type === 'bookmark' || type === 'folder') {
+        moveNode(dragoverId, node.id)
+          .then(() => {
+            // Ensure target stays expanded so the moved item is visible.
+            expandedFolders.add(node.id);
+            refreshTree();
+          })
+          .catch((err: Error) => {
+            $('treeError').textContent = err.message;
+          });
+      }
+      return;
+    }
+    // Edge drop: place next to this sibling in its parent folder.
+    const destParent = node.parentId || findParentId(lastTree, node.id) || '';
+    if (
+      type === 'folder' &&
+      destParent &&
+      (destParent === dragoverId || isDescendant(lastTree, dragoverId, destParent))
+    )
+      return;
+    const siblings = getSiblingsForParent(destParent);
+    const oldIndex = siblings.findIndex((s: ChromeBookmarkNode) => s.id === dragoverId);
+    const targetIndex = siblings.findIndex((s: ChromeBookmarkNode) => s.id === node.id);
+    if (targetIndex < 0) return;
+    // Same-folder final index counts after removal; cross-folder inserts directly.
+    const finalIndex =
+      oldIndex < 0
+        ? zone === 'after'
+          ? targetIndex + 1
+          : targetIndex
+        : reorderIndexFor(oldIndex, targetIndex, zone === 'after');
+    if (oldIndex >= 0 && isNoOpReorder(oldIndex, finalIndex)) return;
     if (type === 'bookmark' || type === 'folder') {
-      moveNode(dragoverId, node.id)
+      moveNode(dragoverId, destParent || undefined, finalIndex)
         .then(() => {
-          // Ensure target stays expanded so the moved item is visible.
-          expandedFolders.add(node.id);
+          expandedFolders.add(destParent);
           refreshTree();
         })
         .catch((err: Error) => {
@@ -1590,7 +1819,7 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
     // Prevent accidental navigation when clicking non-link areas.
     if ((e.target as HTMLElement).closest('a, button')) return;
   });
-  // Drag source for bookmarks.
+  // Drag source for bookmarks (reorder among siblings or move onto a folder edge).
   row.addEventListener('dragstart', (e: DragEvent) => {
     dragId = node.id;
     dragType = 'bookmark';
@@ -1604,9 +1833,67 @@ function renderBookmark(node: ChromeBookmarkNode): HTMLElement {
     dragId = null;
     dragType = null;
     row.classList.remove('dragging');
-    document
-      .querySelectorAll('.drag-over')
-      .forEach((el: Element) => el.classList.remove('drag-over'));
+    clearDropIndicators();
+  });
+  // Drop target: top/bottom edge reorders before/after this bookmark in its folder.
+  row.addEventListener('dragover', (e: DragEvent) => {
+    e.preventDefault();
+    const targetId = dragId;
+    if (!targetId || targetId === node.id) return;
+    const dragged = findNode(lastTree, targetId);
+    if (dragged && isProtectedFolderNode(dragged)) return;
+    if (dragType === 'folder') {
+      const destParent = node.parentId || findParentId(lastTree, node.id) || '';
+      // A folder cannot be reordered under itself/descendant — same guard as folders.
+      if (destParent && (destParent === targetId || isDescendant(lastTree, targetId, destParent)))
+        return;
+    }
+    const zone = dropZone(e, row);
+    clearDropIndicators();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    row.classList.add(zone === 'after' ? 'drop-after' : 'drop-before');
+  });
+  row.addEventListener('dragleave', () => {
+    row.classList.remove('drop-before', 'drop-after');
+  });
+  row.addEventListener('drop', (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const dragoverId = (e.dataTransfer && e.dataTransfer.getData('text/plain')) || dragId;
+    const type = dragType;
+    clearDropIndicators();
+    if (!dragoverId || dragoverId === node.id) return;
+    const dragged = findNode(lastTree, dragoverId);
+    if (dragged && isProtectedFolderNode(dragged)) return;
+    const after = dropZone(e, row) === 'after';
+    const destParent = node.parentId || findParentId(lastTree, node.id) || '';
+    if (
+      type === 'folder' &&
+      destParent &&
+      (destParent === dragoverId || isDescendant(lastTree, dragoverId, destParent))
+    )
+      return;
+    const siblings = getSiblingsForParent(destParent);
+    const oldIndex = siblings.findIndex((s: ChromeBookmarkNode) => s.id === dragoverId);
+    const targetIndex = siblings.findIndex((s: ChromeBookmarkNode) => s.id === node.id);
+    if (targetIndex < 0) return;
+    const finalIndex =
+      oldIndex < 0
+        ? after
+          ? targetIndex + 1
+          : targetIndex
+        : reorderIndexFor(oldIndex, targetIndex, after);
+    if (oldIndex >= 0 && isNoOpReorder(oldIndex, finalIndex)) return;
+    if (type === 'bookmark' || type === 'folder') {
+      moveNode(dragoverId, destParent || undefined, finalIndex)
+        .then(() => {
+          expandedFolders.add(destParent);
+          refreshTree();
+        })
+        .catch((err: Error) => {
+          $('treeError').textContent = err.message;
+        });
+    }
   });
   row.appendChild(handle);
   row.appendChild(icon);

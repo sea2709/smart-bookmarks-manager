@@ -299,7 +299,12 @@ type PanelRequest =
   | { type: 'MOVE_PENDING'; toFolderId: string }
   | { type: 'TEST_CONNECTION' }
   | { type: 'GET_BOOKMARK_TREE' }
-  | { type: 'MOVE_BOOKMARK'; bookmarkId: string; newParentId: string }
+  | {
+      type: 'MOVE_BOOKMARK';
+      bookmarkId: string;
+      newParentId?: string;
+      index?: number;
+    }
   | { type: 'DELETE_BOOKMARK'; bookmarkId: string }
   | { type: 'DELETE_FOLDER'; folderId: string }
   | { type: 'RENAME_BOOKMARK'; bookmarkId: string; title?: string; url?: string }
