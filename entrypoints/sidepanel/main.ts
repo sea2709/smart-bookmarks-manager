@@ -1210,10 +1210,29 @@ function applyTree(tree: ChromeBookmarkNode[]): void {
       });
   }
   renderBookmarkTree();
-  // Consume a "View more" highlight queued before the tree arrived.
-  if (pendingHighlightId) {
+  // Consume a "View more" highlight only once this tree actually holds the bookmark.
+  // A stale snapshot (capture still settling) must keep the pending id so the next
+  // refresh can reveal it instead of dropping the highlight forever.
+  if (pendingHighlightId && findNode(lastTree, pendingHighlightId)) {
+    highlightRefreshAttempts = 0;
     const hid = pendingHighlightId;
     revealHighlight(hid);
+  } else if (pendingHighlightId) {
+    if (highlightRefreshAttempts < HIGHLIGHT_MAX_REFRESH) {
+      highlightRefreshAttempts++;
+      window.setTimeout(refreshTree, HIGHLIGHT_RETRY_MS);
+    } else {
+      // Give up after bounded retries and clear the one-shot id so it cannot
+      // refire on every later panel open.
+      pendingHighlightId = null;
+      highlightRefreshAttempts = 0;
+      try {
+        // chrome.storage.local clears the one-shot highlight id.
+        chrome.storage.local.set({ [K.highlight]: null });
+      } catch {
+        /* storage unavailable; live message path still covers a live panel */
+      }
+    }
   }
 }
 
@@ -1487,6 +1506,17 @@ function renderBookmarkTree(): void {
   }
   // Restore scroll + focus.
   container.scrollTop = prevScroll;
+  // A recent "View more" reveal outranks the restore above: re-pin its row so a
+  // render landing mid smooth-scroll cannot strand the bookmark out of view.
+  if (highlightScrollId) {
+    const target = container.querySelector(
+      `[data-tree-id="${CSS.escape(highlightScrollId)}"]`,
+    ) as HTMLElement | null;
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      target.classList.add('is-locate-highlight');
+    }
+  }
   if (prevFocusId || prevFocusTreeId) {
     const sel =
       (prevFocusId ? '[data-focus-id="' + prevFocusId + '"]' : null) ||
@@ -2983,6 +3013,15 @@ function locateBrokenBookmark(id: string): void {
 
 // One-shot highlight id waiting for the tree to load before revealing.
 let pendingHighlightId: string | null = null;
+// Id whose row must stay scrolled into view while post-capture refreshes settle.
+let highlightScrollId: string | null = null;
+// Timer clearing highlightScrollId once the refresh burst has passed.
+let highlightScrollTimer: number | null = null;
+// Retries applyTree spends waiting for a fresh tree that holds the bookmark.
+let highlightRefreshAttempts = 0;
+// Bound the stale-snapshot retry loop (~1.5s) so a deleted id cannot spin forever.
+const HIGHLIGHT_MAX_REFRESH = 5;
+const HIGHLIGHT_RETRY_MS = 300;
 
 // Reveal a "View more" highlight: close chat, expand ancestors, flash the row, clear the one-shot id.
 // Uses locateFolderInBrowse without opening Analyze so the jump lands in Browse only.
@@ -2995,6 +3034,13 @@ function revealHighlight(id: string): void {
     /* overlay may not be initialized yet */
   }
   pendingHighlightId = null;
+  // Pin the row so burst renders below re-assert the scroll instead of restoring
+  // the old position mid-animation and hiding the bookmark.
+  highlightScrollId = id;
+  if (highlightScrollTimer != null) window.clearTimeout(highlightScrollTimer);
+  highlightScrollTimer = window.setTimeout(() => {
+    highlightScrollId = null;
+  }, 3000);
   locateFolderInBrowse(id, false);
   // chrome.storage.local clears the one-shot id so the next panel open does not re-highlight.
   try {
@@ -5763,7 +5809,8 @@ function toggleChatOverlay(force?: boolean): void {
     document.addEventListener('keydown', handleOverlayGlobalKeydown);
   } else {
     document.removeEventListener('keydown', handleOverlayGlobalKeydown);
-    if (toggle) toggle.focus();
+    // Return focus without scrolling so it cannot fight a locate scroll.
+    if (toggle) toggle.focus({ preventScroll: true });
   }
 }
 
