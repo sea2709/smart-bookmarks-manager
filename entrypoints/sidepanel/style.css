@@ -830,7 +830,21 @@ details[open] > .section-header .section-caret {
   right: 6px;
   font-size: 11px;
   color: #9aa0a6;
-  pointer-events: none;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  border-radius: 4px;
+}
+.bucket-tooltip-close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.bucket-tooltip-close:focus-visible {
+  outline: 2px solid #8ab4f8;
+  outline-offset: 1px;
 }
 .bucket-tooltip-text {
   display: block;

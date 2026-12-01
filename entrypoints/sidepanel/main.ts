@@ -5526,9 +5526,18 @@ function toggleBucketTooltip(trigger: HTMLButtonElement): void {
   showBucketTooltip(trigger);
 }
 
-// Bind ⓘ icon buttons — click toggles tooltip, outside/Esc closes, hover/focus peeks.
+// Bind ⓘ icon buttons — click toggles tooltip, close ✕ dismisses, outside/Esc closes, hover/focus peeks.
 function bindBucketInfo(): void {
   const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('.bucket-info-btn'));
+  // Wire the tooltip ✕ once — it closes without relying on outside-click (button is inside tooltip).
+  const closeBtn = document.querySelector<HTMLButtonElement>('.bucket-tooltip-close');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideBucketTooltip();
+      if (bucketTooltipTrigger) bucketTooltipTrigger.focus();
+    });
+  }
   if (!btns.length) return;
   btns.forEach((btn) => {
     btn.addEventListener('click', (e) => {

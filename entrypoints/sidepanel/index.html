@@ -441,9 +441,9 @@
     <!-- Node actions menu — single shared kebab dropdown for folders & bookmarks -->
     <div id="nodeMenu" class="node-menu" hidden role="menu" aria-label="Bookmark actions"></div>
 
-    <!-- Bucket tooltip — shared explainer toggled by the ⓘ icon buttons; positioned near the clicked button. -->
+    <!-- Bucket tooltip — shared explainer toggled by the ⓘ icon buttons; positioned near the clicked button. Close button dismisses it. -->
     <div id="bucketTooltip" class="bucket-tooltip" role="tooltip" hidden>
-      <span class="bucket-tooltip-close" aria-hidden="true">✕</span>
+      <button type="button" class="bucket-tooltip-close" aria-label="Close explanation">✕</button>
       <span class="bucket-tooltip-text"
         >Chrome keeps 2 bookmark stores — Account (In my Google account, synced) and Device (Only on
         this device, local). Pick one store or All. Duplicates are checked within a bucket, never
